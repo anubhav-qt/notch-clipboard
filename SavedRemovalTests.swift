@@ -43,7 +43,7 @@ import SwiftUI
         model.toggleSaved(alpha)
         model.skipPendingRemovalConfirmation = true
         model.finishSavedRemoval(remove: true)
-        model.filter = .saved
+        model.showsSavedOnly = true
         model.query = "beta"
         model.reload()
         model.toggleSaved(beta)
@@ -56,15 +56,13 @@ import SwiftUI
 
         let reloaded = ClipboardStore(board: board, file: file)
         let restarted = ClipboardModel(store: reloaded, categorizer: nil, defaults: UserDefaults(suiteName: UUID().uuidString)!)
-        restarted.filter = .saved
+        restarted.showsSavedOnly = true
         assert(!restarted.skipsSavedRemovalConfirmation && restarted.entries.count == 1)
         let saved = restarted.entries[0]
         restarted.toggleSaved(saved)
         assert(restarted.isConfirmingSavedRemoval)
         restarted.cancelSavedRemoval()
         print("PASS: a new app session asks again")
-        // Keep a session copy so this fixture can be saved again after removal.
-        assert(reloaded.choose(id: alpha.id))
         version = board.changeCount
 
         let panel = NotchPanel(contentRect: NSRect(x: 300, y: 300, width: 560, height: 440), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -130,6 +128,7 @@ import SwiftUI
         click(358, 176)
         assert(!restarted.isConfirmingSavedRemoval && !reloaded.isSaved(id: alpha.id))
         print("PASS: native mouse clicks on No and Yes perform the correct actions")
+        board.clearContents(); board.setString("alpha", forType: .string); assert(reloaded.poll())
         restarted.toggleSaved(saved)
         restarted.toggleSaved(saved)
         pump()

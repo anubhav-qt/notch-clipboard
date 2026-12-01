@@ -27,7 +27,7 @@ struct CategoryList: Equatable {
         Array(categories.dropFirst(Self.tabCount))
     }
 
-    /// All, the first three categories, then More. All may come after the three instead.
+    /// All, the first three categories, and More only when extra categories exist.
     var tabs: [CategoryTab] {
         var tabs: [CategoryTab] = []
         for category in categories.prefix(Self.tabCount) {
@@ -38,7 +38,9 @@ struct CategoryList: Equatable {
         } else {
             tabs.insert(.all, at: 0)
         }
-        tabs.append(.more)
+        if !more.isEmpty {
+            tabs.append(.more)
+        }
         return tabs
     }
 

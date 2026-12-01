@@ -20,7 +20,7 @@ struct AccentPicker: View {
                 }
                 Spacer(minLength: 4)
                 HexField(accent: $accent)
-                IconButton(symbol: "arrow.counterclockwise", label: "Reset to purple", action: onReset)
+                IconButton(symbol: "arrow.counterclockwise", label: "Reset to default", action: onReset)
             }
             ShadeSquare(shade: shade, onPick: pick)
             HueBar(hue: shade.hue) { hue in pick(shade.with(hue: hue)) }

@@ -35,10 +35,15 @@ import AppKit
         model.query = String(repeating: "z", count: 10_000)
         assert(model.entries.isEmpty)
         model.query = ""
-        model.filter = .saved
+        model.showsSavedOnly = true
         assert(model.entries.count == 1 && model.entries[0].isSaved)
+        model.filter = .images
+        assert(model.entries.isEmpty, "Saved toggle stacks with top-left filter")
+        model.filter = .text
+        assert(model.entries.count == 1 && model.entries[0].title == "alpha 👋🏽")
+        model.showsSavedOnly = false
         model.filter = .all
-        print("PASS: blank capture, saved flags, emoji search, huge queries and filters")
+        print("PASS: blank capture, saved toggle stacking, emoji search, huge queries and filters")
 
         let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 3000, pixelsHigh: 1500,
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,

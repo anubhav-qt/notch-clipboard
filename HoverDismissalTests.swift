@@ -1,3 +1,5 @@
+import CoreGraphics
+
 @main struct HoverDismissalTests {
     static func main() {
         var notch = HoverDismissal(openedAtNotch: true)
@@ -25,5 +27,19 @@
         assert(!dialog.shouldClose(pointerInside: true))
         assert(dialog.shouldClose(pointerInside: false))
         print("PASS: after a dialog closes with the pointer outside, the panel waits for another visit")
+
+        // Hotkey open with cursor outside: stays open for pure keyboard use, closes if cursor moves outside.
+        let origin = CGPoint(x: 400, y: 200)
+        var hotkeyOutside = HoverDismissal(openedViaHotkeyAt: origin, pointerInside: false)
+        assert(!hotkeyOutside.shouldClose(pointerInside: false, mouse: origin))
+        assert(!hotkeyOutside.shouldClose(pointerInside: false, mouse: CGPoint(x: 403, y: 202)))
+        assert(hotkeyOutside.shouldClose(pointerInside: false, mouse: CGPoint(x: 412, y: 200)))
+        print("PASS: hotkey open with cursor outside stays open while still and closes on outside movement")
+
+        // Hotkey open with cursor inside: matches normal notch behavior (leaving closes it).
+        var hotkeyInside = HoverDismissal(openedViaHotkeyAt: CGPoint(x: 700, y: 900), pointerInside: true)
+        assert(!hotkeyInside.shouldClose(pointerInside: true, mouse: CGPoint(x: 705, y: 895)))
+        assert(hotkeyInside.shouldClose(pointerInside: false, mouse: CGPoint(x: 705, y: 400)))
+        print("PASS: hotkey open with cursor inside follows normal notch dismissal")
     }
 }

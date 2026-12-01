@@ -21,12 +21,12 @@ import AppKit
         assert(picks.ids.isEmpty && picks.group == nil)
         print("PASS: text and images never mix, numbers follow pick order, and unpicking closes up")
 
-        assert(ClipSelection.join(["a", "b"]) == "a b")
-        assert(ClipSelection.join(["  a\n", "\tb  "]) == "a b", "Each piece is trimmed")
-        assert(ClipSelection.join(["a", "   ", "", "b"]) == "a b", "Blank pieces are skipped")
-        assert(ClipSelection.join(["line one\nline two", "👋🏽"]) == "line one\nline two 👋🏽", "Inner newlines stay")
+        assert(ClipSelection.join(["a", "b"]) == "a\nb")
+        assert(ClipSelection.join(["  a\n", "\tb  "]) == "a\nb", "Each piece is trimmed")
+        assert(ClipSelection.join(["a", "   ", "", "b"]) == "a\nb", "Blank pieces are skipped")
+        assert(ClipSelection.join(["line one\nline two", "👋🏽"]) == "line one\nline two\n👋🏽", "Inner newlines stay")
         assert(ClipSelection.join([]) == "")
-        print("PASS: joined text has exactly one space between pieces")
+        print("PASS: joined text has a newline between pieces")
 
         let directory = URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -73,7 +73,7 @@ import AppKit
         model.finishSelection()
         assert(board.changeCount != before)
         assert(board.pasteboardItems?.count == 1)
-        assert(board.string(forType: .string) == "third first", "Pick order, one space, trimmed")
+        assert(board.string(forType: .string) == "third\nfirst", "Pick order, newline, trimmed")
         assert(!model.isSelecting && selections == 1, "Done leaves Select mode and returns to the app")
         assert(model.entries.map(\.id) == order && model.entries.count == 3, "No new clip and no reordering")
         model.poll()
@@ -104,11 +104,13 @@ import AppKit
         try await Task.sleep(for: .seconds(model.noteDuration + 0.3))
         assert(model.selectionNote == nil, "The note goes away by itself")
         model.finishSelection()
+        assert(model.imageBatchPaster.isArmed && model.imageBatchPaster.armedCount == 2, "Multiple images arm the batch paster")
         let items = board.pasteboardItems ?? []
-        assert(items.count == 2, "Two images become two pasteboard items")
+        assert(items.count == 1, "First image is staged on the clipboard right away")
         assert(items[0].data(forType: .png) == store.entry(id: images[1].id)!.imageData, "in pick order")
-        assert(items[1].data(forType: .png) == store.entry(id: images[0].id)!.imageData)
-        print("PASS: images go on the clipboard together as separate items, and the note is quiet")
+        model.choose(clip("third"))
+        assert(!model.imageBatchPaster.isArmed, "Choosing another clip disarms the image batch")
+        print("PASS: multiple images arm rapid batch pasting in pick order, and choosing another clip disarms it")
 
         model.toggleSelectMode()
         model.finishSelection()

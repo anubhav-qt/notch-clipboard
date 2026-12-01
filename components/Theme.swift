@@ -18,7 +18,7 @@ func panelFont(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
 }
 
 private struct AccentKey: EnvironmentKey {
-    static let defaultValue = AccentColor.purple.color
+    static let defaultValue = AccentColor.defaultColor.color
 }
 
 extension EnvironmentValues {

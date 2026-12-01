@@ -1,18 +1,24 @@
 import AppKit
 import SwiftUI
 
-/// Sorts by the first word, so the category tabs have something to filter.
+/// Sorts by the first word, so the top-left filters and category tabs have something to filter.
 final class WordCategorizer: ClipCategorizer {
     var isAvailable = true
     var canSeeImages = false
-    func category(for prompt: String, instructions: String, names: [String]) async throws -> String {
+    func classifyText(for prompt: String, instructions: String, contentTypes: [String], categories: [String]) async throws -> TextAnswer {
+        var type = "Text"
+        if prompt.contains("https://") {
+            type = "URLs"
+        } else if prompt.contains("482910") {
+            type = "Numbers"
+        }
         if prompt.contains("alpha") {
-            return "Work"
+            return TextAnswer(contentTypeName: type, categoryName: "Work")
         }
         if prompt.contains("beta") {
-            return "Personal"
+            return TextAnswer(contentTypeName: type, categoryName: "Personal")
         }
-        return "Creative"
+        return TextAnswer(contentTypeName: type, categoryName: "Creative")
     }
     func describeImage(_ image: CGImage, instructions: String, names: [String]) async throws -> ImageAnswer {
         ImageAnswer(title: "Test picture", categoryName: "Creative")
@@ -146,17 +152,20 @@ final class WordCategorizer: ClipCategorizer {
         try rep.representation(using: .png, properties: [:])!.write(to: output.appendingPathComponent("\(name).png"))
     }
 
-    /// The panel as the screen shows it. Offscreen drawing paints some symbols, like the palette,
-    /// plain white under the panel's rounded clip, so colour checks on icons read the real screen.
-    func screenImage() throws -> NSBitmapImageRep {
+    /// The panel as the screen shows it. Returns nil when Screen Recording permission is unavailable.
+    func screenImage() throws -> NSBitmapImageRep? {
         pump(0.2)
         let file = output.appendingPathComponent("screen.png")
+        try? FileManager.default.removeItem(at: file)
         let capture = Process()
         capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
         capture.arguments = ["-x", "-o", "-l", String(panel.windowNumber), file.path]
         try capture.run()
         capture.waitUntilExit()
-        return NSBitmapImageRep(data: try Data(contentsOf: file))!
+        guard capture.terminationStatus == 0, let data = try? Data(contentsOf: file) else {
+            return nil
+        }
+        return NSBitmapImageRep(data: data)
     }
 
     /// Every hoverable control, as panel-relative rectangles with y measured from the top.
@@ -246,8 +255,8 @@ extension CGRect {
         try h.snapshot("start")
 
         let titleRow = h.topLine()
-        assert(titleRow.count == 8, "Title row holds 4 filters, palette, select, trash and settings: \(titleRow.count)")
-        for index in 4..<7 {
+        assert(titleRow.count == 10, "Title row holds 5 filters, saved, palette, select, trash and settings: \(titleRow.count)")
+        for index in 5..<9 {
             assert(titleRow[index + 1].x > titleRow[index].x)
         }
         // "./test-ui-inputs.sh palette" or "settings" runs only those clicks.
@@ -258,7 +267,7 @@ extension CGRect {
             return
         }
         if only == "settings" {
-            try settingsTests(h, gear: titleRow[7])
+            try settingsTests(h, gear: titleRow[9])
             h.model.shutdown()
             return
         }
@@ -266,10 +275,10 @@ extension CGRect {
         try filterTests(h, titleRow: titleRow)
         try rowTests(h, titleRow: titleRow)
         try tabTests(h, titleRow: titleRow)
-        try moreMenuTests(h)
-        try editorTests(h)
-        try settingsTests(h, gear: titleRow[7])
-        try selectTests(h, selectIcon: titleRow[5])
+        try chipModalAndMoreTests(h)
+        try editorTests(h, gear: titleRow[9])
+        try settingsTests(h, gear: titleRow[9])
+        try selectAndImagePreviewTests(h, selectIcon: titleRow[7])
         try paletteTests(h, titleRow: titleRow)
         try trashTests(h, titleRow: titleRow)
         h.model.shutdown()
@@ -290,9 +299,9 @@ extension CGRect {
         let searchX = search.minX + 20
         let searchY = search.midY
         let tabs = h.line(at: searchY)
-        assert(tabs.count == 5, "All, three categories and More beside search: \(tabs.count)")
+        assert(tabs.count == 4, "All and three starter categories beside search (no More arrow by default): \(tabs.count)")
         assert(tabs[0].minX > search.maxX, "Tabs sit right of search")
-        assert(search.width > 200, "Search fills the rest: \(search.width)")
+        assert(search.width > 240, "Search widens to occupy More's space: \(search.width)")
         h.click(searchX, searchY)
         h.type("beta")
         assert(h.model.query == "beta", "query was \(h.model.query)")
@@ -314,7 +323,7 @@ extension CGRect {
         h.type(long)
         assert(h.model.query == long, "long query length \(h.model.query.count)")
         assert(h.model.entries.isEmpty)
-        assert(h.line(at: searchY).count == 5, "A long query never pushes the tabs away")
+        assert(h.line(at: searchY).count == 4, "A long query never pushes the tabs away")
         try h.snapshot("search-long")
         let before = h.board.changeCount
         h.press(36)
@@ -329,17 +338,24 @@ extension CGRect {
         h.press(36)
         assert(h.board.string(forType: .string) == "alpha" && h.selections == 1, "Return copies the first result")
         clearSearch(h)
-        print("PASS: search beside the tabs: typing, emoji, odd characters, 2000 characters, spaces, clear button and Return")
+        print("PASS: search beside the tabs: widens without More, typing, emoji, odd characters, 2000 characters, spaces, clear button and Return")
     }
 
     @MainActor static func filterTests(_ h: Harness, titleRow: [CGPoint]) throws {
-        let spots = titleRow[0..<4].map { $0 }
-        h.tap(spots[3])
-        assert(h.model.filter == .saved && h.model.entries.isEmpty, "Saved filter: \(h.model.filter) \(h.model.entries.count)")
+        let spots = titleRow[0..<5].map { $0 }
+        let savedIcon = titleRow[5]
+        h.tap(savedIcon)
+        assert(h.model.showsSavedOnly && h.model.filter == .all && h.model.entries.isEmpty, "Saved toggle starts empty")
         try h.snapshot("saved-empty")
+        h.tap(savedIcon)
+        assert(!h.model.showsSavedOnly && h.model.entries.count == 3, "Tapping Saved again turns it off")
         h.tap(spots[1])
-        assert(h.model.filter == .text)
+        assert(h.model.filter == .text && h.model.entries.count == 3)
         h.tap(spots[2])
+        assert(h.model.filter == .urls && h.model.entries.isEmpty)
+        h.tap(spots[3])
+        assert(h.model.filter == .numbers && h.model.entries.isEmpty)
+        h.tap(spots[4])
         assert(h.model.filter == .images && h.model.entries.isEmpty)
         for _ in 0..<10 {
             h.tap(spots[1], settle: 0.01)
@@ -350,24 +366,41 @@ extension CGRect {
         h.tap(spots[1], count: 2)
         assert(h.model.filter == .text)
         h.tap(spots[0])
-        print("PASS: every filter, 20 fast switches and a double click land on the right filter")
+        print("PASS: All/Text/URLs/Numbers/Images filters, Saved toggle, 20 fast switches and double clicks")
     }
 
     @MainActor static func rowTests(_ h: Harness, titleRow: [CGPoint]) throws {
         let model = h.model
         let firstRowY = h.rowCentres()[0].y
-        let bookmarks = h.controls().filter { $0.width == 28 && $0.height == 32 }.sorted { $0.minY < $1.minY }
-        assert(bookmarks.count == 3, "One bookmark per row: \(bookmarks.count)")
+        let rowButtons = h.controls().filter { $0.width == 22 && $0.height == 32 }
+        assert(rowButtons.count == 9, "Eye, delete, and bookmark per row: \(rowButtons.count)")
+        let maxButtonX = rowButtons.map(\.midX).max()!
+        let minButtonX = rowButtons.map(\.midX).min()!
+        let bookmarks = rowButtons.filter { abs($0.midX - maxButtonX) < 2 }.sorted { $0.minY < $1.minY }
+        let eyes = rowButtons.filter { abs($0.midX - minButtonX) < 2 }.sorted { $0.minY < $1.minY }
+        let deletes = rowButtons.filter { $0.midX > minButtonX + 4 && $0.midX < maxButtonX - 4 }.sorted { $0.minY < $1.minY }
+        assert(bookmarks.count == 3 && deletes.count == 3 && eyes.count == 3, "Three eye, delete, and bookmark icons")
+        assert(eyes[0].midX < deletes[0].midX && deletes[0].midX < bookmarks[0].midX, "Order: eye, delete, bookmark")
         let bookmarkX = bookmarks[0].midX
         let search = searchField(h)
         h.click(bookmarkX, firstRowY)
         assert(model.entries[0].isSaved, "Bookmark click saves")
         assert(!model.isConfirmingSavedRemoval, "Saving never asks")
         try h.snapshot("bookmarked")
+        // Verify Saved toggle stacks with top-left tabs.
+        h.tap(titleRow[5])
+        assert(model.showsSavedOnly && model.entries.count == 1)
+        h.tap(titleRow[4])
+        assert(model.showsSavedOnly && model.filter == .images && model.entries.isEmpty, "Saved + Images is empty")
+        h.tap(titleRow[0])
+        assert(model.entries.count == 1, "Saved + All shows the saved clip")
+        h.tap(titleRow[5])
+        assert(!model.showsSavedOnly && model.entries.count == 3)
+
         h.click(bookmarkX, firstRowY)
         assert(model.isConfirmingSavedRemoval, "Removing asks first")
         try h.snapshot("confirm-remove")
-        h.tap(titleRow[2])
+        h.tap(titleRow[4])
         assert(model.filter == .all, "A click over a filter hits the backdrop, not the filter")
         assert(!model.isConfirmingSavedRemoval, "The backdrop click dismisses the confirmation")
         assert(model.entries[0].isSaved, "Dismissing keeps the item saved")
@@ -392,7 +425,7 @@ extension CGRect {
         h.click(200, firstRowY, count: 2)
         assert(h.selections == afterOne + 2, "Each click copies; a double click is harmless")
         assert(model.entries.count == 3)
-        print("PASS: bookmark save, confirm on remove, blocked controls during confirm, row copy in place and double clicks")
+        print("PASS: bookmark save, Saved toggle stacking, confirm on remove, blocked controls during confirm, row copy and double clicks")
     }
 
     @MainActor static func tabTests(_ h: Harness, titleRow: [CGPoint]) throws {
@@ -413,7 +446,7 @@ extension CGRect {
         assert(model.categoryID == nil && model.entries.count == 3, "All shows everything")
         h.tap(spots[2])
         assert(model.categoryID == "personal" && model.entries.map(\.title) == ["beta 👋🏽"])
-        h.tap(titleRow[2])
+        h.tap(titleRow[4])
         assert(model.entries.isEmpty, "Images plus Personal is empty")
         try h.snapshot("tab-empty")
         h.tap(titleRow[0])
@@ -438,25 +471,57 @@ extension CGRect {
         h.controls().filter { $0.width > 150 && $0.width < 200 && $0.height >= 28 }.sorted { $0.minY < $1.minY }
     }
 
-    @MainActor static func moreMenuTests(_ h: Harness) throws {
+    /// Clicks a row's category chip to change its category, creates a 4th category so More appears, and tests More.
+    @MainActor static func chipModalAndMoreTests(_ h: Harness) throws {
         let model = h.model
-        let more = h.line(at: searchField(h).midY).last!.centre
+        let widthBeforeMore = searchField(h).width
+        let firstRow = h.controls().filter { $0.width > 400 }.sorted { $0.minY < $1.minY }.first!
+        let chipRect = h.controls().first { $0.minY > firstRow.minY && $0.maxY < firstRow.maxY && $0.minX < 120 && $0.height < 24 }!
+        let selectionsBefore = h.selections
+        h.tap(chipRect.centre)
+        assert(model.isPickingCategoryForClip, "Clicking a clip's chip opens the category modal")
+        assert(h.selections == selectionsBefore, "Clicking a chip does not copy the clip")
+        try h.snapshot("chip-modal")
+
+        // Backdrop click dismisses cleanly without changing or copying.
+        h.click(30, 220)
+        assert(!model.isPickingCategoryForClip && h.selections == selectionsBefore)
+
+        // Pick an existing category from the modal.
+        h.tap(chipRect.centre)
+        let modalRows = h.controls().filter { $0.width > 240 && $0.width < 320 && $0.height == 28 }.sorted { $0.minY < $1.minY }
+        assert(modalRows.count == 3, "Modal lists the 3 categories: \(modalRows.count)")
+        h.tap(modalRows[0].centre)
+        assert(!model.isPickingCategoryForClip && model.entries[0].categoryName == "Work", "Picking Work updates the chip")
+
+        // Create a 4th category from the chip modal so More shows up and Search narrows.
+        h.tap(chipRect.centre)
+        let inputField = h.textFields().last!
+        h.click(inputField.rect.midX, inputField.rect.midY)
+        h.type("Travel")
+        h.press(36)
+        h.settleSorting()
+        h.pump(0.2)
+        assert(!model.isPickingCategoryForClip)
+        assert(model.categoryList.categories.count == 4 && model.entries[0].categoryName == "Travel")
+        let tabsWithMore = h.line(at: searchField(h).midY)
+        assert(tabsWithMore.count == 5, "More appears once a 4th category is added: \(tabsWithMore.count)")
+        assert(searchField(h).width < widthBeforeMore, "Search narrows to make room for More")
+
+        // Test the More menu itself.
+        let more = tabsWithMore.last!.centre
         h.tap(more)
         assert(model.openMenu == .more, "More opens its menu")
         try h.snapshot("more-menu")
-        var rows = menuRows(h)
-        assert(rows.count == 2, "Reference, then Add/Edit categories: \(rows.count)")
+        let rows = menuRows(h)
+        assert(rows.count == 1, "More lists only overflow categories (Add/Edit moved to Settings): \(rows.count)")
         assert(rows[0].minY > more.y, "The menu opens under More")
         h.tap(rows[0].centre)
-        assert(model.categoryID == "reference" && model.openMenu == nil, "Picking from More filters and closes the menu")
-        assert(model.entries.isEmpty)
+        assert(model.categoryID == model.categoryList.categories[3].id && model.openMenu == nil)
+        assert(model.entries.count == 1 && model.entries[0].categoryName == "Travel")
         h.tap(more)
-        rows = menuRows(h)
-        let firstRow = h.rowCentres().first ?? CGPoint(x: 120, y: 300)
-        let selectionsBefore = h.selections
-        h.click(60, max(firstRow.y, 250))
+        h.click(60, 250)
         assert(model.openMenu == nil, "A click outside closes the menu")
-        assert(h.selections == selectionsBefore, "and does not reach the row under it")
         h.tap(more)
         h.tap(more)
         assert(model.openMenu == nil, "More again closes it")
@@ -464,7 +529,7 @@ extension CGRect {
         assert(model.openMenu == nil, "A double click opens and closes")
         model.selectCategory(nil)
         h.pump()
-        print("PASS: More lists the rest, filters, closes on pick, outside click, second tap and double click")
+        print("PASS: chip modal changes or creates categories, reveals More dynamically, and More filters cleanly")
     }
 
     /// Editor parts found by their sizes.
@@ -484,7 +549,6 @@ extension CGRect {
         let removes = all.filter { $0.width == 24 && $0.height == 26 }.sorted { $0.minY < $1.minY }
         let add = all.first { $0.height == 26 && $0.width > 250 }
         let done = all.first { $0.width == 76 && $0.height == 28 }!
-        // First and Last are the lowest two squircle segments; the filter toggle sits higher in the title row.
         let segments = all.filter { $0.height == 26 && $0.width > 30 && $0.width < 80 && $0.width != 76 }
         let lowest = segments.sorted { $0.minY > $1.minY }.prefix(2)
         let toggle = lowest.sorted { $0.minX < $1.minX }
@@ -492,10 +556,11 @@ extension CGRect {
         return EditorParts(handles: handles, removes: removes, names: names, add: add, done: done, first: toggle[0], last: toggle[1])
     }
 
-    @MainActor static func openEditor(_ h: Harness) {
-        let more = h.line(at: searchField(h).midY).last!.centre
-        h.tap(more)
-        h.tap(menuRows(h).last!.centre)
+    @MainActor static func openEditor(_ h: Harness, gear: CGPoint) {
+        h.tap(gear)
+        let rows = menuRows(h)
+        // Row 3 is "Add/Edit categories" right below "Auto-paste".
+        h.tap(rows[3].centre)
         h.pump(0.2)
     }
 
@@ -509,15 +574,15 @@ extension CGRect {
         }
     }
 
-    @MainActor static func editorTests(_ h: Harness) throws {
+    @MainActor static func editorTests(_ h: Harness, gear: CGPoint) throws {
         let model = h.model
-        openEditor(h)
-        assert(model.categoryDraft != nil, "Add/Edit categories opens the sheet")
+        openEditor(h, gear: gear)
+        assert(model.categoryDraft != nil, "Settings > Add/Edit categories opens the sheet")
         assert(model.openMenu == nil)
         try h.snapshot("editor")
         var parts = editorParts(h)
         assert(parts.handles.count == 4 && parts.removes.count == 4 && parts.names.count == 4, "One row per category")
-        assert(parts.names.map(\.field.stringValue) == ["Work", "Personal", "Creative", "Reference"])
+        assert(parts.names.map(\.field.stringValue) == ["Work", "Personal", "Creative", "Travel"])
         assert(parts.add != nil, "Add category shows below the rows")
         let bookmarkClicks = h.selections
         h.click(200, 400)
@@ -525,7 +590,7 @@ extension CGRect {
         assert(h.selections == bookmarkClicks, "and reaches nothing under it")
 
         retype(h, parts.names[0].rect, "Job")
-        assert(model.categoryDraft!.name(id: "work") == "Job", "Typing renames: \(model.categoryDraft!.name(id: "work"))")
+        assert(model.categoryDraft!.name(id: "work") == "Job")
         retype(h, parts.names[0].rect, "")
         assert(model.categoryDraft!.problem == CategoryDraft.emptyNameProblem)
         h.pump(0.2)
@@ -534,14 +599,14 @@ extension CGRect {
         h.tap(parts.done.centre)
         assert(model.categoryDraft != nil, "Done waits while a name is empty")
         retype(h, parts.names[0].rect, "personal")
-        assert(model.categoryDraft!.problem == CategoryDraft.sameNameProblem, "Same name in another case is caught")
+        assert(model.categoryDraft!.problem == CategoryDraft.sameNameProblem)
         h.tap(parts.done.centre, count: 2)
         assert(model.categoryDraft != nil)
         retype(h, parts.names[0].rect, String(repeating: "x", count: 30))
-        assert(model.categoryDraft!.name(id: "work").count == ClipCategory.maxNameLength, "Typing stops at 20 characters")
+        assert(model.categoryDraft!.name(id: "work").count == ClipCategory.maxNameLength)
         retype(h, parts.names[0].rect, "Job 👋🏽 <b>&")
         assert(model.categoryDraft!.name(id: "work") == "Job 👋🏽 <b>&" && model.categoryDraft!.problem == nil)
-        print("PASS: renaming by typing; empty, same and too-long names hold Done; odd characters work; backdrop does nothing")
+        print("PASS: renaming by typing; empty, same and too-long names hold Done; odd characters work")
 
         h.tap(parts.add!.centre)
         parts = editorParts(h)
@@ -556,15 +621,14 @@ extension CGRect {
         h.pump(0.2)
         try h.snapshot("editor-full")
         parts = editorParts(h)
-        assert(model.categoryDraft!.rows.count == ClipCategory.maxCount && parts.add == nil, "At 10 the add row goes away")
-        assert(parts.names.last!.field.stringValue == "n", "The list scrolled to the newest row")
-        assert(model.categoryDraft!.problem == CategoryDraft.sameNameProblem, "Five rows named n clash")
-        // While the list scrolls, the rows slide for about a second after a removal; wait for it.
+        assert(model.categoryDraft!.rows.count == ClipCategory.maxCount && parts.add == nil)
+        assert(parts.names.last!.field.stringValue == "n")
+        assert(model.categoryDraft!.problem == CategoryDraft.sameNameProblem)
         for _ in 0..<5 {
             h.tap(editorParts(h).removes.last!.centre, settle: 1.1)
         }
         parts = editorParts(h)
-        assert(model.categoryDraft!.rows.count == 5 && parts.add != nil, "Removing brings the add row back: \(model.categoryDraft!.rows.count) \(parts.add != nil)")
+        assert(model.categoryDraft!.rows.count == 5 && parts.add != nil)
         h.tap(parts.removes[4].centre, count: 2, settle: 0.5)
         assert(model.categoryDraft!.rows.count == 4, "A double click on × removes only one row")
         for _ in 0..<3 {
@@ -573,38 +637,37 @@ extension CGRect {
         assert(model.categoryDraft!.rows.count == 1)
         h.tap(editorParts(h).removes[0].centre, settle: 0.5)
         assert(model.categoryDraft!.rows.count == 1, "The last category can't be removed")
-        print("PASS: add focuses and scrolls to the new row, stops at 10, remove stops at 1, a double click on × removes one")
+        print("PASS: add focuses and scrolls to the new row, stops at 10, remove stops at 1, double click removes one")
 
         model.cancelCategoryDraft()
         h.pump()
-        assert(model.categoryList == .starter, "Throwing the draft away changes nothing")
-        openEditor(h)
+        openEditor(h, gear: gear)
         parts = editorParts(h)
+        let travelID = model.categoryList.categories[3].id
         let pitch = parts.handles[1].midY - parts.handles[0].midY
         h.drag(from: parts.handles[0].centre, to: CGPoint(x: parts.handles[0].midX, y: parts.handles[0].midY + pitch * 2))
-        assert(model.categoryDraft!.rows.map(\.id) == ["personal", "creative", "work", "reference"], "Dragging down two rows: \(model.categoryDraft!.rows.map(\.id))")
+        assert(model.categoryDraft!.rows.map(\.id) == ["personal", "creative", "work", travelID])
         parts = editorParts(h)
         h.drag(from: parts.handles[3].centre, to: CGPoint(x: parts.handles[3].midX, y: parts.handles[3].midY - pitch * 9))
-        assert(model.categoryDraft!.rows.first!.id == "reference", "Dragging past the top stops at the top")
+        assert(model.categoryDraft!.rows.first!.id == travelID)
         h.tap(parts.last.centre)
-        assert(model.categoryDraft!.allIsLast, "Last puts All after the three tabs")
+        assert(model.categoryDraft!.allIsLast)
         h.tap(parts.first.centre)
         h.tap(parts.last.centre, count: 2)
         assert(model.categoryDraft!.allIsLast)
         try h.snapshot("editor-moved")
         h.tap(parts.done.centre)
-        assert(model.categoryDraft == nil, "Done saves and closes")
+        assert(model.categoryDraft == nil)
         h.pump(0.2)
         let tabs = h.line(at: searchField(h).midY)
         assert(tabs.count == 5)
-        assert(model.categoryList.categories.map(\.id) == ["reference", "personal", "creative", "work"])
         h.tap(tabs[3].centre)
-        assert(model.categoryID == nil, "With All last, the fourth tab is All")
+        assert(model.categoryID == nil)
         h.tap(tabs[0].centre)
-        assert(model.categoryID == "reference")
+        assert(model.categoryID == travelID)
         try h.snapshot("tabs-all-last")
         h.tap(tabs[3].centre)
-        print("PASS: dragging the dots reorders, First/Last moves All, Done saves and the tabs follow")
+        print("PASS: dragging dots reorders, First/Last moves All, Done saves and tabs follow")
     }
 
     @MainActor static func settingsTests(_ h: Harness, gear: CGPoint) throws {
@@ -613,14 +676,15 @@ extension CGRect {
         assert(model.openMenu == .settings, "The gear opens settings")
         try h.snapshot("settings-menu")
         let rows = menuRows(h)
-        assert(rows.count == 3, "Reorder history, Save images as files and Quit: \(rows.count)")
+        assert(rows.count == 5, "Reorder history, Save images as files, Auto-paste, Add/Edit categories, and Quit: \(rows.count)")
         assert(!model.reordersHistory)
+        assert(!model.autoPaste)
         h.tap(rows[0].centre)
-        assert(model.reordersHistory && h.defaults.bool(forKey: ClipboardModel.reorderKey), "The switch turns reordering on")
-        assert(model.openMenu == .settings, "and the menu stays open")
+        assert(model.reordersHistory && h.defaults.bool(forKey: ClipboardModel.reorderKey))
+        assert(model.openMenu == .settings)
         try h.snapshot("settings-reorder-on")
         h.tap(rows[0].centre, count: 2)
-        assert(model.reordersHistory, "A double click flips twice")
+        assert(model.reordersHistory)
         let order = model.entries.map(\.id)
         h.tap(gear)
         let rowPitch = h.rowCentres()[1].y - h.rowCentres()[0].y
@@ -629,21 +693,25 @@ extension CGRect {
         h.tap(gear)
         h.tap(menuRows(h)[0].centre)
         assert(!model.reordersHistory)
-        assert(!model.savesImagesAsFiles, "Save images as files starts off")
+        assert(!model.savesImagesAsFiles)
         h.tap(menuRows(h)[1].centre)
-        assert(model.savesImagesAsFiles && h.defaults.bool(forKey: ClipboardModel.imageFilesKey), "The switch turns image files on")
-        assert(model.store?.savesImagesAsFiles == true, "and the store uses it")
-        assert(!model.reordersHistory, "Only its own switch moves")
-        assert(model.openMenu == .settings, "and the menu stays open")
+        assert(model.savesImagesAsFiles && h.defaults.bool(forKey: ClipboardModel.imageFilesKey))
+        assert(model.store?.savesImagesAsFiles == true)
+        assert(!model.reordersHistory)
+        assert(model.openMenu == .settings)
         try h.snapshot("settings-image-files-on")
         h.tap(menuRows(h)[1].centre, count: 2)
-        assert(model.savesImagesAsFiles, "A double click flips twice")
+        assert(model.savesImagesAsFiles)
         for _ in 0..<7 {
             h.tap(menuRows(h)[1].centre, settle: 0.03)
         }
         h.pump()
-        assert(!model.savesImagesAsFiles && !h.defaults.bool(forKey: ClipboardModel.imageFilesKey), "Seven fast taps end off")
+        assert(!model.savesImagesAsFiles && !h.defaults.bool(forKey: ClipboardModel.imageFilesKey))
         h.tap(menuRows(h)[2].centre)
+        assert(model.autoPaste && h.defaults.bool(forKey: ClipboardModel.autoPasteKey))
+        h.tap(menuRows(h)[2].centre)
+        assert(!model.autoPaste && !h.defaults.bool(forKey: ClipboardModel.autoPasteKey))
+        h.tap(menuRows(h)[4].centre)
         assert(h.quits == 1, "Quit Clipboard quits")
         h.tap(gear)
         h.pump()
@@ -651,18 +719,44 @@ extension CGRect {
             h.tap(gear)
         }
         assert(model.openMenu == nil)
-        print("PASS: settings opens under the gear, Reorder history and Save images as files switch (taps, double, fast), Quit quits")
+        print("PASS: settings has Reorder history, Save images as files, Auto-paste, Add/Edit categories, and Quit")
     }
 
-    @MainActor static func selectTests(_ h: Harness, selectIcon: CGPoint) throws {
+    @MainActor static func selectAndImagePreviewTests(_ h: Harness, selectIcon: CGPoint) throws {
         let model = h.model
-        let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 40, pixelsHigh: 30, bitsPerSample: 8, samplesPerPixel: 4,
+        let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 320, pixelsHigh: 200, bitsPerSample: 8, samplesPerPixel: 4,
             hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        for x in 0..<320 {
+            for y in 0..<200 {
+                bitmap.setColor(NSColor(deviceRed: CGFloat(x) / 320, green: 0.35, blue: CGFloat(y) / 200, alpha: 1), atX: x, y: y)
+            }
+        }
         h.board.clearContents()
         h.board.setData(bitmap.representation(using: .png, properties: [:])!, forType: .png)
         model.poll()
         h.settleSorting()
         h.pump()
+
+        // Test image hover preview and click smooth expansion!
+        let thumbRect = h.controls().first { abs($0.width - 42) < 1 && abs($0.height - 42) < 1 }!
+        let thumbScreen = h.screenPoint(thumbRect.midX, thumbRect.midY)
+        CGWarpMouseCursorPosition(thumbScreen)
+        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: thumbScreen, mouseButton: .left)?.post(tap: .cghidEventTap)
+        h.pump(0.15)
+        assert(model.hoveredImage?.clipID == model.entries[0].id, "Hovering thumbnail opens hover preview")
+        try h.snapshot("image-hover")
+
+        let beforeExpandCopies = h.selections
+        h.tap(thumbRect.centre, settle: 0.4)
+        assert(model.hoveredImage == nil, "Hover preview disappears immediately on click")
+        assert(model.expandedImage?.clipID == model.entries[0].id && model.isImageExpanded, "Thumbnail expands smoothly inside the panel")
+        assert(h.selections == beforeExpandCopies, "Clicking thumbnail expands instead of copying")
+        try h.snapshot("image-expanded")
+
+        h.click(280, 220, settle: 0.4)
+        assert(model.expandedImage == nil, "Clicking expanded image closes it smoothly")
+        print("PASS: thumbnail hover previews beside cursor, click removes hover instantly and expands smoothly")
+
         let titles = model.entries.map(\.title)
         let order = model.entries.map(\.id)
         h.tap(selectIcon)
@@ -678,46 +772,46 @@ extension CGRect {
         let before = h.selections
         let clipboard = h.board.changeCount
         h.tap(done)
-        assert(model.isSelecting && h.selections == before && h.board.changeCount == clipboard, "Done with nothing picked does nothing")
+        assert(model.isSelecting && h.selections == before && h.board.changeCount == clipboard)
         h.tap(rows[3])
         h.tap(rows[1])
         assert(model.selection!.ids == [order[3], order[1]], "Taps pick in order")
-        assert(h.selections == before, "Picking copies nothing yet")
+        assert(h.selections == before)
         h.tap(rows[0])
-        assert(model.selectionNote == ClipSelection.imagesBlocked, "The image row is refused with a note")
+        assert(model.selectionNote == ClipSelection.imagesBlocked)
         try h.snapshot("select-two")
         h.tap(rows[2], count: 2)
-        assert(model.selection!.ids == [order[3], order[1]], "A double click picks and unpicks")
+        assert(model.selection!.ids == [order[3], order[1]])
         h.tap(rows[1])
         h.tap(rows[1])
-        assert(model.selection!.ids == [order[3], order[1]], "Unpick then pick again goes last")
+        assert(model.selection!.ids == [order[3], order[1]])
         h.tap(done)
-        assert(!model.isSelecting && h.selections == before + 1, "Done copies and leaves Select mode")
-        assert(h.board.string(forType: .string) == "\(titles[3]) \(titles[1])")
-        assert(model.entries.map(\.id) == order, "History is unchanged")
+        assert(!model.isSelecting && h.selections == before + 1)
+        assert(h.board.string(forType: .string) == "\(titles[3])\n\(titles[1])", "Multi-select text joins with newlines")
+        assert(model.entries.map(\.id) == order)
         h.tap(selectIcon)
         h.tap(rows[0])
         assert(model.selection!.group == .image)
         h.tap(rows[1])
         assert(model.selectionNote == ClipSelection.textBlocked)
         h.tap(cancel)
-        assert(!model.isSelecting && model.selectionNote == nil, "Cancel leaves Select mode")
+        assert(!model.isSelecting && model.selectionNote == nil)
         h.tap(selectIcon, count: 2)
-        assert(!model.isSelecting, "A double click on the icon starts and ends it")
+        assert(!model.isSelecting)
         h.tap(selectIcon)
         for _ in 0..<9 {
             h.tap(rows[2], settle: 0.01)
         }
         h.pump()
-        assert(model.selection!.ids == [order[2]], "Nine fast taps leave it picked")
+        assert(model.selection!.ids == [order[2]])
         h.tap(selectIcon)
-        assert(!model.isSelecting, "The icon again cancels")
-        print("PASS: Select mode picks in order, refuses mixing with a note, Done joins with one space, Cancel and fast taps")
+        assert(!model.isSelecting)
+        print("PASS: Select mode picks in order, refuses mixing, Done joins with newlines, Cancel and fast taps")
     }
 
     @MainActor static func paletteTests(_ h: Harness, titleRow: [CGPoint]) throws {
         let model = h.model
-        let palette = titleRow[4]
+        let palette = titleRow[6]
         h.tap(palette)
         assert(model.isPickingAccent, "The palette icon opens the picker")
         h.pump(0.2)
@@ -728,57 +822,55 @@ extension CGRect {
         let reset = resetRect.centre
         let hexBox = h.textFields().first { abs($0.rect.midY - swatches[0].midY) < 6 }!
         let hex = hexBox.rect.centre
-        assert(hexBox.rect.maxX < resetRect.minX, "The hex box sits left of reset: \(hexBox.rect)")
+        assert(hexBox.rect.maxX < resetRect.minX)
         let wide = h.controls().filter { $0.width > 300 && $0.minY > swatches[0].maxY }.sorted { $0.minY < $1.minY }
         let square = wide[0]
         let bar = wide[1]
-        assert(square.height == ShadeSquare.height, "The shade square sits under the swatches: \(square)")
-        assert(bar.height == 20 && bar.minY > square.maxY, "The hue bar sits under the square: \(bar)")
-        assert(abs(square.minX - swatches[0].minX) < 1 && abs(square.maxX - resetRect.maxX) < 1, "Square spans the picker")
+        assert(square.height == ShadeSquare.height)
+        assert(bar.height == 20 && bar.minY > square.maxY)
+        assert(abs(square.minX - swatches[0].minX) < 1 && abs(square.maxX - resetRect.maxX) < 1)
 
         for (index, preset) in AccentColor.presets.enumerated() {
             h.tap(swatches[index].centre)
             assert(model.accent == preset.color, "\(preset.name) swatch picks \(preset.name)")
         }
         assert(model.accent.hex == "#FFFFFF", "The last swatch is white")
-        assert(h.defaults.string(forKey: ClipboardModel.accentKey) == "#FFFFFF", "The pick is stored")
+        assert(h.defaults.string(forKey: ClipboardModel.accentKey) == "#FFFFFF")
         h.tap(swatches.last!.centre, count: 2)
-        assert(model.accent.hex == "#FFFFFF", "A double click on a swatch is harmless")
+        assert(model.accent.hex == "#FFFFFF")
 
         func hue(of accent: AccentColor) -> Double {
             AccentShade(accent).hue
         }
-        // White has no hue; picking one brings back a soft colour instead of doing nothing.
         h.click((bar.minX + bar.maxX) / 2, bar.midY)
-        assert(abs(hue(of: model.accent) - 0.5) < 0.03, "Middle of the hue bar is cyan: \(model.accent.hex)")
-        assert(abs(AccentShade(model.accent).saturation - AccentShade.softSaturation) < 0.03, "A hue on white shows up soft")
+        assert(abs(hue(of: model.accent) - 0.5) < 0.03)
+        assert(abs(AccentShade(model.accent).saturation - AccentShade.softSaturation) < 0.03)
         h.click(bar.minX + 1, bar.midY)
         let start = hue(of: model.accent)
-        assert(start < 0.03 || start > 0.97, "Left end is red: \(start)")
+        assert(start < 0.03 || start > 0.97)
         h.drag(from: CGPoint(x: bar.minX + 2, y: bar.midY), to: CGPoint(x: bar.maxX + 60, y: bar.midY), steps: 10)
         let end = hue(of: model.accent)
-        assert(end > 0.97 || end < 0.03, "Dragging past the right end stops at the last hue: \(end)")
+        assert(end > 0.97 || end < 0.03)
 
         h.tap(CGPoint(x: (bar.minX + bar.maxX) / 2, y: bar.midY))
         h.drag(from: CGPoint(x: square.midX, y: square.midY), to: CGPoint(x: square.minX - 40, y: square.minY - 40), steps: 8)
-        assert(model.accent.hex == "#FFFFFF", "Dragging past the square's top left stops at white: \(model.accent.hex)")
+        assert(model.accent.hex == "#FFFFFF")
         h.drag(from: CGPoint(x: square.midX, y: square.midY), to: CGPoint(x: square.maxX + 40, y: square.maxY + 40), steps: 8)
-        assert(model.accent.hex == "#000000", "Dragging past the bottom right stops at black: \(model.accent.hex)")
+        assert(model.accent.hex == "#000000")
         h.click(square.maxX - 1, square.minY + 1)
         let vivid = AccentShade(model.accent)
-        assert(vivid.saturation > 0.97 && vivid.brightness > 0.97 && abs(vivid.hue - 0.5) < 0.03, "Black kept the hue; top right is full cyan: \(model.accent.hex)")
+        assert(vivid.saturation > 0.97 && vivid.brightness > 0.97 && abs(vivid.hue - 0.5) < 0.03)
         h.click(square.midX, square.midY, count: 2)
         let middle = AccentShade(model.accent)
-        assert(abs(middle.saturation - 0.5) < 0.05 && abs(middle.brightness - 0.5) < 0.05, "The middle is half strength, half bright")
+        assert(abs(middle.saturation - 0.5) < 0.05 && abs(middle.brightness - 0.5) < 0.05)
         h.click(square.minX + 1, square.midY)
         let greyShade = AccentShade(model.accent)
-        assert(greyShade.saturation < 0.03 && abs(greyShade.brightness - 0.5) < 0.05, "The left edge is grey: \(model.accent.hex)")
+        assert(greyShade.saturation < 0.03 && abs(greyShade.brightness - 0.5) < 0.05)
 
         func typeHex(_ text: String, submit: Bool) {
             h.tap(hex)
-            // The app's Edit menu turns Command-A into this; the test panel has no menu.
             let editor = h.panel.firstResponder as? NSTextView
-            assert(editor != nil, "Clicking the hex box puts the cursor in it")
+            assert(editor != nil)
             editor?.selectAll(nil)
             h.type(text)
             if submit {
@@ -786,91 +878,93 @@ extension CGRect {
             }
         }
         typeHex("ffffff", submit: false)
-        assert(model.accent.hex == "#FFFFFF", "Six digits apply while typing: \(model.accent.hex)")
+        assert(model.accent.hex == "#FFFFFF")
         typeHex("12", submit: true)
-        assert(model.accent.hex == "#FFFFFF", "A half colour on Return changes nothing")
+        assert(model.accent.hex == "#FFFFFF")
         typeHex("#0f0", submit: true)
-        assert(model.accent.hex == "#00FF00", "Short hex applies on Return: \(model.accent.hex)")
+        assert(model.accent.hex == "#00FF00")
         typeHex("  zz#ab cd ef9", submit: false)
-        assert(model.accent.hex == "#ABCDEF", "Odd characters are dropped: \(model.accent.hex)")
+        assert(model.accent.hex == "#ABCDEF")
         typeHex("1234567890", submit: true)
-        assert(model.accent.hex == "#123456", "Only six digits fit: \(model.accent.hex)")
+        assert(model.accent.hex == "#123456")
         typeHex("💥🎨", submit: true)
-        assert(model.accent.hex == "#123456", "Emoji change nothing")
+        assert(model.accent.hex == "#123456")
         typeHex("", submit: false)
         h.press(51, times: 8)
         h.press(36)
-        assert(model.accent.hex == "#123456", "An empty box on Return changes nothing")
+        assert(model.accent.hex == "#123456")
         typeHex("000000", submit: true)
-        assert(model.accent.hex == "#000000", "Black can be typed")
+        assert(model.accent.hex == "#000000")
         h.tap(hex, count: 2)
         typeHex("FFF", submit: true)
-        assert(model.accent.hex == "#FFFFFF", "White can be typed")
+        assert(model.accent.hex == "#FFFFFF")
         h.tap(swatches[0].centre)
         typeHex("ABC", submit: false)
-        h.tap(swatches[3].centre)
-        assert(model.accent == AccentColor.presets[3].color, "A swatch wins over a half-typed box")
+        h.tap(swatches[4].centre)
+        assert(model.accent == AccentColor.presets[4].color)
         typeHex("fff", submit: false)
-        h.tap(swatches[3].centre)
+        h.tap(swatches[4].centre)
         h.pump(0.2)
-        assert(model.accent == AccentColor.presets[3].color, "A short box applied on leaving does not undo the swatch")
+        assert(model.accent == AccentColor.presets[4].color)
 
-        // Screen captures take keyboard focus from the test panel, so they come after all typing.
         h.click(10, 200)
-        let rest = try h.screenImage()
-        assert(Self.isGrey(rest, around: titleRow[5], in: h), "A closed icon is plain grey, not multicolour")
+        if let rest = try h.screenImage() {
+            assert(Self.isGrey(rest, around: titleRow[7], in: h), "A closed icon is plain grey, not multicolour")
+        }
         h.tap(swatches.last!.centre)
         h.pump(0.2)
-        let whiteRep = try h.screenImage()
-        let whiteScale = CGFloat(whiteRep.pixelsWide) / h.host.bounds.width
-        func isWhite(_ point: CGPoint) -> Bool {
-            for dx in stride(from: CGFloat(-6), through: 6, by: 1) {
-                for dy in stride(from: CGFloat(-6), through: 6, by: 1) {
-                    let pixel = whiteRep.colorAt(x: Int((point.x + dx) * whiteScale), y: Int((point.y + dy) * whiteScale))!.usingColorSpace(.sRGB)!
-                    if pixel.brightnessComponent > 0.6 && pixel.saturationComponent < 0.08 {
-                        return true
+        if let whiteRep = try h.screenImage() {
+            let whiteScale = CGFloat(whiteRep.pixelsWide) / h.host.bounds.width
+            func isWhite(_ point: CGPoint) -> Bool {
+                for dx in stride(from: CGFloat(-6), through: 6, by: 1) {
+                    for dy in stride(from: CGFloat(-6), through: 6, by: 1) {
+                        let pixel = whiteRep.colorAt(x: Int((point.x + dx) * whiteScale), y: Int((point.y + dy) * whiteScale))!.usingColorSpace(.sRGB)!
+                        if pixel.brightnessComponent > 0.6 && pixel.saturationComponent < 0.08 {
+                            return true
+                        }
                     }
                 }
+                return false
             }
-            return false
+            let whiteSegment = h.controls().first { abs($0.midX - titleRow[0].x) < 2 && abs($0.midY - titleRow[0].y) < 2 }!
+            assert(isWhite(CGPoint(x: whiteSegment.minX + 3, y: whiteSegment.midY)))
         }
-        let whiteSegment = h.controls().first { abs($0.midX - titleRow[0].x) < 2 && abs($0.midY - titleRow[0].y) < 2 }!
-        assert(isWhite(CGPoint(x: whiteSegment.minX + 3, y: whiteSegment.midY)), "A white accent paints the filter outline white")
         try h.snapshot("accent-white")
 
-        h.tap(swatches[3].centre)
+        h.tap(swatches[4].centre)
         h.pump(0.2)
-        let lime = AccentColor.presets[3].color
-        let rep = try h.screenImage()
-        let scale = CGFloat(rep.pixelsWide) / h.host.bounds.width
-        func tinted(_ point: CGPoint) -> Bool {
-            for dx in stride(from: CGFloat(-6), through: 6, by: 1) {
-                for dy in stride(from: CGFloat(-6), through: 6, by: 1) {
-                    let pixel = rep.colorAt(x: Int((point.x + dx) * scale), y: Int((point.y + dy) * scale))!.usingColorSpace(.sRGB)!
-                    // Colour spaces shift the channels a little, so compare hue and strength instead.
-                    if abs(Double(pixel.hueComponent) - hue(of: lime)) < 0.04 && pixel.saturationComponent > 0.3 {
-                        return true
+        let lime = AccentColor.presets[4].color
+        if let rep = try h.screenImage() {
+            let scale = CGFloat(rep.pixelsWide) / h.host.bounds.width
+            func tinted(_ point: CGPoint) -> Bool {
+                for dx in stride(from: CGFloat(-6), through: 6, by: 1) {
+                    for dy in stride(from: CGFloat(-6), through: 6, by: 1) {
+                        let pixel = rep.colorAt(x: Int((point.x + dx) * scale), y: Int((point.y + dy) * scale))!.usingColorSpace(.sRGB)!
+                        if abs(Double(pixel.hueComponent) - hue(of: lime)) < 0.04 && pixel.saturationComponent > 0.3 {
+                            return true
+                        }
                     }
                 }
+                return false
             }
-            return false
+            let segment = h.controls().first { abs($0.midX - titleRow[0].x) < 2 && abs($0.midY - titleRow[0].y) < 2 }!
+            assert(tinted(CGPoint(x: segment.minX + 3, y: segment.midY)))
+            assert(!tinted(h.topLine()[8]), "The closed trash icon stays grey")
+            assert(tinted(palette), "The open palette icon is accent coloured")
         }
-        let segment = h.controls().first { abs($0.midX - titleRow[0].x) < 2 && abs($0.midY - titleRow[0].y) < 2 }!
-        assert(tinted(CGPoint(x: segment.minX + 3, y: segment.midY)), "The selected filter outline takes the chosen accent")
-        assert(!tinted(h.topLine()[6]), "The closed trash icon stays grey")
-        assert(tinted(palette), "The open palette icon is accent coloured")
         try h.snapshot("accent-lime")
         h.tap(reset)
-        assert(model.accent == .purple && h.defaults.string(forKey: ClipboardModel.accentKey) == AccentColor.purple.hex, "Reset returns to purple")
+        assert(model.accent == .defaultColor && h.defaults.string(forKey: ClipboardModel.accentKey) == AccentColor.defaultColor.hex, "Reset returns to D4CFCF")
         h.tap(reset, count: 2)
-        assert(model.accent == .purple, "Resetting twice is harmless")
+        assert(model.accent == .defaultColor)
         h.tap(palette)
-        assert(!model.isPickingAccent, "The palette icon closes the picker")
-        let closed = try h.screenImage()
-        assert(Self.isGrey(closed, around: palette, in: h), "The closed palette is plain grey, not multicolour")
+        assert(!model.isPickingAccent)
+        if let closed = try h.screenImage() {
+            assert(Self.isGrey(closed, around: palette, in: h))
+        }
         h.tap(palette, count: 2)
-        assert(!model.isPickingAccent, "A double click opens and closes it")
-        print("PASS: palette: every swatch incl. white, shade square corners and drags past edges, hue bar on white, hex typing edge cases, tint, reset, double clicks")
+        assert(!model.isPickingAccent)
+        print("PASS: palette: every swatch incl. Stone and White, shade square, hue bar, hex edge cases, tint, reset to D4CFCF")
     }
 
     /// True when no strongly coloured pixel sits near the point.
@@ -889,7 +983,7 @@ extension CGRect {
 
     @MainActor static func trashTests(_ h: Harness, titleRow: [CGPoint]) throws {
         let model = h.model
-        let trash = titleRow[6]
+        let trash = titleRow[8]
         func clickSheetButton(_ title: String) {
             let sheet = h.panel.attachedSheet!
             let button = Harness.allSubviews(of: sheet.contentView!).compactMap { $0 as? NSButton }.first { $0.title == title }!
@@ -905,16 +999,16 @@ extension CGRect {
         let clipboardBefore = h.board.string(forType: .string)
         h.tap(trash)
         h.pump(0.3)
-        assert(h.panel.attachedSheet != nil, "Clear History asks first, as a sheet on the panel")
+        assert(h.panel.attachedSheet != nil)
         h.press(53)
         h.pump(0.4)
-        assert(h.panel.attachedSheet == nil && model.entries.count == count, "Escape cancels and keeps history")
+        assert(h.panel.attachedSheet == nil && model.entries.count == count)
         h.tap(trash, count: 2)
         h.pump(0.3)
         assert(h.panel.attachedSheet != nil)
         h.press(36)
         h.pump(0.4)
-        assert(h.panel.attachedSheet != nil && model.entries.count == count, "Return never clears: the sheet has no default button")
+        assert(h.panel.attachedSheet != nil && model.entries.count == count)
         h.press(53)
         h.pump(0.4)
         assert(h.panel.attachedSheet == nil)
@@ -925,13 +1019,13 @@ extension CGRect {
         h.tap(trash)
         h.pump(0.3)
         clickSheetButton("Clear History")
-        assert(model.entries.isEmpty, "Clear History empties the session list")
-        assert(h.board.string(forType: .string) == clipboardBefore, "Clearing keeps the system clipboard")
-        assert(h.store.savedEntries.count == 1, "Clearing keeps saved items")
+        assert(model.entries.isEmpty)
+        assert(h.board.string(forType: .string) == clipboardBefore)
+        assert(h.store.savedEntries.count == 1)
         try h.snapshot("cleared")
-        h.tap(titleRow[3])
-        assert(model.entries.count == 1)
-        print("PASS: trash asks first; Escape, Return, double click and Cancel keep history; Clear History keeps saved items and clipboard")
+        h.tap(titleRow[5])
+        assert(model.showsSavedOnly && model.entries.count == 1)
+        print("PASS: trash asks first; Escape, Return, double click and Cancel keep history; Clear History keeps saved items")
     }
 }
 

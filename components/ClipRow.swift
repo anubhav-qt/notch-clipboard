@@ -5,11 +5,24 @@ import SwiftUI
 struct ClipRow: View {
     let clip: Clip
     @ObservedObject var model: ClipboardModel
+    var expandProgress: CGFloat = 0
     @Environment(\.accent) private var accent
     @State private var hovered = false
 
+    private var isExpandingRow: Bool {
+        model.expandedImage?.clipID == clip.id
+    }
+
+    private var ownRowProgress: CGFloat {
+        isExpandingRow ? expandProgress : 0
+    }
+
+    private var isFocused: Bool {
+        model.focusedClipID == clip.id
+    }
+
     private var fill: Color {
-        if hovered {
+        if hovered || isFocused {
             return Theme.cardHover
         }
         return Theme.card
@@ -27,6 +40,9 @@ struct ClipRow: View {
         if pickNumber != nil {
             return accent.opacity(0.8)
         }
+        if isFocused {
+            return accent.opacity(0.55)
+        }
         return .clear
     }
 
@@ -38,34 +54,76 @@ struct ClipRow: View {
     }
 
     var body: some View {
-        ZStack(alignment: .trailing) {
-            Button(action: tapped) {
-                HStack(spacing: 12) {
-                    if let thumbnail = model.thumbnail(clip) {
-                        ImagePreview(image: thumbnail)
-                    }
-                    ClipText(clip: clip)
+        HStack(spacing: 12) {
+            if let thumbnail = model.thumbnail(clip) {
+                if clip.isHidden {
+                    Image(nsImage: thumbnail)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 42, height: 42)
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .allowsHitTesting(false)
+                } else {
+                    ImagePreview(clip: clip, image: thumbnail, model: model)
+                        .allowsHitTesting(!model.isSelecting)
                 }
-                .padding(.leading, 12)
-                .padding(.trailing, 46)
-                .padding(.vertical, 9)
-                .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            }
+            ClipText(clip: clip, model: model)
+                .spatialPart(
+                    progress: ownRowProgress,
+                    offsetX: 48,
+                    offsetY: 0,
+                    scaleDelta: 0.015,
+                    fadeSpeed: 2.8
+                )
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, model.isSelecting ? 46 : 82)
+        .padding(.vertical, 9)
+        .background {
+            Button(action: tapped) {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(fill)
+                    .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
             }
             .buttonStyle(.plain)
             .accessibilityLabel(label)
+            .spatialPart(
+                progress: ownRowProgress,
+                offsetX: 0,
+                offsetY: 0,
+                scaleDelta: 0,
+                fadeSpeed: 2.4
+            )
+        }
+        .overlay(alignment: .trailing) {
             if model.isSelecting {
                 PickBox(number: pickNumber)
                     .padding(.trailing, 13)
                     .allowsHitTesting(false)
             } else {
-                BookmarkButton(isSaved: clip.isSaved) { model.toggleSaved(clip) }
-                    .padding(.trailing, 8)
+                HStack(spacing: 1) {
+                    EyeButton(isHidden: clip.isHidden) { model.toggleHidden(clip) }
+                    DeleteButton { model.delete(clip) }
+                    BookmarkButton(isSaved: clip.isSaved) { model.toggleSaved(clip) }
+                }
+                .padding(.trailing, 8)
+                .spatialPart(
+                    progress: ownRowProgress,
+                    offsetX: 36,
+                    offsetY: 0,
+                    scaleDelta: 0.015,
+                    fadeSpeed: 2.8
+                )
             }
         }
-        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(fill))
         .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(outline, lineWidth: 1).allowsHitTesting(false))
         .opacity(isDimmed ? 0.35 : 1)
         .background(HoverRegion(cornerRadius: 9) { hovered = $0 })
+        .modifier(ClipDragModifier(enabled: !model.isSelecting) {
+            model.hoveredImage = nil
+            return model.itemProvider(for: clip) ?? NSItemProvider()
+        })
     }
 
     private func tapped() {
@@ -104,21 +162,63 @@ private struct PickBox: View {
     }
 }
 
-/// Copied images show the picture itself. Other clips show no icon.
+/// Holds the thumbnail's latest frame inside the panel without triggering view redraws on scroll.
+private final class ThumbnailFrameBox {
+    var rect: CGRect = .zero
+}
+
+/// Copied images show the picture itself. Hovering previews it beside the cursor; clicking expands it smoothly.
 private struct ImagePreview: View {
+    let clip: Clip
     let image: NSImage
+    @ObservedObject var model: ClipboardModel
+    @State private var frameBox = ThumbnailFrameBox()
+
+    private var isExpanding: Bool {
+        model.expandedImage?.clipID == clip.id
+    }
 
     var body: some View {
-        Image(nsImage: image)
-            .resizable()
-            .scaledToFit()
-            .frame(width: 42, height: 42)
-            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        Button {
+            model.expandImage(clipID: clip.id, sourceRect: frameBox.rect)
+        } label: {
+            Image(nsImage: image)
+                .resizable()
+                .scaledToFit()
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .frame(width: 42, height: 42)
+                .opacity(isExpanding ? 0 : 1)
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .background(
+                    GeometryReader { proxy in
+                        let rect = proxy.frame(in: .named("panel"))
+                        let _ = { frameBox.rect = rect }()
+                        Color.clear
+                            .onAppear { frameBox.rect = rect }
+                            .onChange(of: rect) { _, updated in
+                                frameBox.rect = updated
+                            }
+                    }
+                )
+                .background(
+                    HoverRegion(cornerRadius: 7, onChange: { inside in
+                        if !inside {
+                            model.clearHoveredImage(clipID: clip.id)
+                        }
+                    }, onMove: { cursor in
+                        model.updateHoveredImage(clipID: clip.id, cursor: cursor)
+                    })
+                )
+        }
+        .buttonStyle(.plain)
+        .help("Preview image")
+        .accessibilityLabel("Preview image: \(clip.title)")
     }
 }
 
 private struct ClipText: View {
     let clip: Clip
+    @ObservedObject var model: ClipboardModel
     @Environment(\.accent) private var accent
 
     var body: some View {
@@ -129,16 +229,110 @@ private struct ClipText: View {
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .allowsHitTesting(false)
             HStack(spacing: 5) {
                 if let category = clip.categoryName {
-                    Chip(text: category, help: "Category: \(category)", color: accent)
+                    Chip(text: category, help: "Category: \(category)", color: accent) {
+                        model.openCategoryPicker(for: clip)
+                    }
+                    .allowsHitTesting(!model.isSelecting)
                 }
                 Spacer(minLength: 4)
+                    .allowsHitTesting(false)
                 Text(ClipboardAge.label(created: clip.created))
                     .font(panelFont(10.5))
                     .foregroundStyle(Theme.dimText)
                     .lineLimit(1)
+                    .allowsHitTesting(false)
             }
+        }
+    }
+}
+
+/// Open eye by default; crossed out in accent when hidden behind a user label.
+private struct EyeButton: View {
+    let isHidden: Bool
+    let action: () -> Void
+    @Environment(\.accent) private var accent
+    @State private var hovered = false
+
+    private var symbol: String {
+        if isHidden {
+            return "eye.slash"
+        }
+        return "eye"
+    }
+
+    private var color: Color {
+        if hovered {
+            return accent.opacity(0.75)
+        }
+        if isHidden {
+            return accent
+        }
+        return Theme.faintText
+    }
+
+    private var label: String {
+        if isHidden {
+            return "Show item"
+        }
+        return "Hide item"
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 12))
+                .foregroundStyle(color)
+                .frame(width: 22, height: 32)
+                .contentShape(Rectangle())
+                .background(HoverRegion(cornerRadius: 4) { hovered = $0 })
+        }
+        .buttonStyle(.plain)
+        .help(label)
+        .accessibilityLabel(label)
+    }
+}
+
+/// Uses the same trash icon as Clear History, sitting to the left of the bookmark on each row.
+private struct DeleteButton: View {
+    let action: () -> Void
+    @Environment(\.accent) private var accent
+    @State private var hovered = false
+
+    private var color: Color {
+        if hovered {
+            return accent.opacity(0.75)
+        }
+        return Theme.faintText
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "trash")
+                .font(.system(size: 12))
+                .foregroundStyle(color)
+                .frame(width: 22, height: 32)
+                .contentShape(Rectangle())
+                .background(HoverRegion(cornerRadius: 4) { hovered = $0 })
+        }
+        .buttonStyle(.plain)
+        .help("Delete item")
+        .accessibilityLabel("Delete item")
+    }
+}
+
+/// Attaches drag-out support to a clip row when Select mode is off.
+private struct ClipDragModifier: ViewModifier {
+    let enabled: Bool
+    let provider: () -> NSItemProvider
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.onDrag(provider)
+        } else {
+            content
         }
     }
 }
@@ -179,7 +373,7 @@ private struct BookmarkButton: View {
             Image(systemName: symbol)
                 .font(.system(size: 12))
                 .foregroundStyle(color)
-                .frame(width: 28, height: 32)
+                .frame(width: 22, height: 32)
                 .contentShape(Rectangle())
                 .background(HoverRegion(cornerRadius: 4) { hovered = $0 })
         }

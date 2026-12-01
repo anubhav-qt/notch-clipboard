@@ -26,7 +26,7 @@ struct SquircleToggle<Value: Hashable>: View {
 }
 
 extension SquircleToggle where Value == ClipboardFilter {
-    /// All, Text, Images and Saved at the left of the title row.
+    /// All, Text, URLs, Numbers and Images at the left of the title row.
     init(filter: Binding<ClipboardFilter>) {
         options = ClipboardFilter.allCases.map { ToggleOption(title: $0.rawValue, value: $0) }
         _selection = filter

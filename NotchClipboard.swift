@@ -7,14 +7,15 @@ private struct NotchTarget {
     let geometry: NotchGeometry
 }
 
-private enum KeyCode {
-    static let escape: UInt16 = 53
-    static let returnKey: UInt16 = 36
-    static let enter: UInt16 = 76
+private enum PanelOpenMode: String {
+    case notch
+    case menu
+    case hotkey
 }
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
     private let model = ClipboardModel()
+    private let globalHotKey = GlobalHotKey()
     private var surface: PanelSurface!
     private var panel: NotchPanel { surface.window }
     private var revealView: NotchRevealView!
@@ -34,6 +35,8 @@ private enum KeyCode {
     private var isOpen = false
     private var isClosing = false
     private var animationSerial = 0
+    private var autoPasteSerial = 0
+    private var pendingAutoPasteBatch: Bool?
     private var presentedAt: TimeInterval = 0
     private var lastVisibilityCheck: TimeInterval = 0
     private var spaceChangeCount = 0
@@ -70,6 +73,14 @@ private enum KeyCode {
         model.selected = { [weak self] in
             self?.returnToPreviousApp()
         }
+        model.imageBatchPaster.shouldIntercept = { [weak self] in
+            guard let self else { return true }
+            return !(self.isOpen && self.panel.isKeyWindow)
+        }
+        ImageBatchPaster.requestAccessibilityOnceIfNeeded()
+        globalHotKey.start { [weak self] in
+            self?.toggleFromHotKey()
+        }
         setupStatusMenu()
         setupEditMenu()
         startMonitoring()
@@ -86,6 +97,7 @@ private enum KeyCode {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        globalHotKey.stop()
         timer?.invalidate()
         if let localMonitor {
             NSEvent.removeMonitor(localMonitor)
@@ -168,7 +180,15 @@ private enum KeyCode {
     }
 
     @objc private func openFromMenu() {
-        showHistory(on: notchScreen(), fromMenu: true)
+        showHistory(on: notchScreen(), openMode: .menu)
+    }
+
+    private func toggleFromHotKey() {
+        if isOpen {
+            closeHistory()
+        } else {
+            showHistory(on: notchScreen(), openMode: .hotkey)
+        }
     }
 
     @objc private func clearFromMenu() {
@@ -201,48 +221,38 @@ private enum KeyCode {
         }
     }
 
-    /// Returns nil when the key was used here, so it does not reach the search field.
+    /// Routes panel keyboard shortcuts when open; returns nil when consumed so Search does not receive them.
     private func handleKeyDown(_ event: NSEvent) -> NSEvent? {
-        if model.isConfirmingSavedRemoval {
-            if event.keyCode == KeyCode.escape {
-                model.cancelSavedRemoval()
-                return nil
-            }
-            if event.keyCode == KeyCode.returnKey || event.keyCode == KeyCode.enter {
-                model.finishSavedRemoval(remove: true)
-                return nil
-            }
-        }
-        if event.keyCode == KeyCode.escape && isOpen {
-            return handleEscape(event)
-        }
-        return event
-    }
-
-    /// Escape closes the innermost thing first: the edit sheet, a menu, Select mode, then the panel.
-    private func handleEscape(_ event: NSEvent) -> NSEvent? {
-        // A system sheet or alert owns Escape while it shows.
+        guard isOpen else { return event }
+        // A system sheet or alert owns keys while it shows.
         if NSApp.modalWindow != nil || panel.attachedSheet != nil {
             return event
         }
-        if model.categoryDraft != nil {
-            model.cancelCategoryDraft()
-            return nil
-        }
-        if model.openMenu != nil {
-            model.openMenu = nil
-            return nil
-        }
-        if model.isSelecting {
-            model.cancelSelection()
-            return nil
-        }
-        // With a dialog up, Escape belongs to the dialog, not the panel.
-        if isBusyWithDialog {
+        let isEditingText = panel.firstResponder is NSTextView
+        let outcome = PanelKeyHandler.handle(
+            keyCode: event.keyCode,
+            modifiers: event.modifierFlags,
+            isEditingText: isEditingText,
+            model: model
+        )
+        switch outcome {
+        case .passThrough:
             return event
+        case .handled:
+            return nil
+        case .focusSearch:
+            panel.makeKey()
+            return nil
+        case .blurSearch:
+            panel.makeFirstResponder(nil)
+            return nil
+        case .closePanel:
+            if isBusyWithDialog {
+                return event
+            }
+            closeHistory()
+            return nil
         }
-        closeHistory()
-        return nil
     }
 
     private func handleGlobalEvent(_ event: NSEvent) {
@@ -287,12 +297,16 @@ private enum KeyCode {
     }
 
     private func trackOpenPanel(mouse: NSPoint) {
+        // Keep the panel open while dragging a clip out or dragging a colour slider.
+        if NSEvent.pressedMouseButtons != 0 {
+            return
+        }
         // Inclusive edges: the pointer can rest exactly on the top edge of the display.
         let frame = panel.frame
         let insideX = mouse.x >= frame.minX && mouse.x <= frame.maxX
         let insideY = mouse.y >= frame.minY && mouse.y <= frame.maxY
         let pointerInside = insideX && insideY
-        let wantsClose = dismissal.shouldClose(pointerInside: pointerInside, dialogShowing: isBusyWithDialog)
+        let wantsClose = dismissal.shouldClose(pointerInside: pointerInside, dialogShowing: isBusyWithDialog, mouse: mouse)
         if wantsClose {
             closeHistory()
             return
@@ -386,13 +400,14 @@ private enum KeyCode {
         }
     }
 
-    private func showHistory(on screen: NSScreen?, recovering: Bool = false, fromMenu: Bool = false) {
+    private func showHistory(on screen: NSScreen?, recovering: Bool = false, openMode: PanelOpenMode = .notch) {
         guard let screen, !isOpen else { return }
         let start = ProcessInfo.processInfo.systemUptime
         activeScreen = screen
+        autoPasteSerial += 1
+        pendingAutoPasteBatch = nil
         if !recovering {
             previousApp = NSWorkspace.shared.frontmostApplication
-            dismissal = HoverDismissal(openedAtNotch: !fromMenu)
             if model.query.isEmpty {
                 model.reload()
             } else {
@@ -402,11 +417,30 @@ private enum KeyCode {
         // Keep the SwiftUI content but use a fresh native window, so it joins the current Space.
         surface.renew()
         prepareFrame(on: screen)
+        if !recovering {
+            let mouse = NSEvent.mouseLocation
+            switch openMode {
+            case .notch:
+                dismissal = HoverDismissal(openedAtNotch: true)
+            case .menu:
+                dismissal = HoverDismissal(openedAtNotch: false)
+            case .hotkey:
+                let frame = panel.frame
+                let inside = mouse.x >= frame.minX && mouse.x <= frame.maxX
+                    && mouse.y >= frame.minY && mouse.y <= frame.maxY
+                dismissal = HoverDismissal(openedViaHotkeyAt: mouse, pointerInside: inside)
+                model.focusFirstEntry()
+            }
+        }
         animationSerial += 1
         isClosing = false
         revealView.reveal(open: true, notchWidth: model.notchWidth, notchHeight: model.notchHeight, duration: 0.14)
         panel.alphaValue = 1
         panel.orderFrontRegardless()
+        if !recovering {
+            panel.makeKey()
+            panel.makeFirstResponder(nil)
+        }
         if interactionActivity == nil {
             interactionActivity = ProcessInfo.processInfo.beginActivity(
                 options: .userInitiatedAllowingIdleSystemSleep,
@@ -419,12 +453,12 @@ private enum KeyCode {
         timingLog.record("panel_open", fields: [
             "duration_ms": (ProcessInfo.processInfo.systemUptime - start) * 1000,
             "recovering": recovering,
-            "from_menu": fromMenu,
+            "open_mode": openMode.rawValue,
             "generation": surface.generation
         ])
     }
 
-    private func closeHistory(animated: Bool = true) {
+    private func closeHistory(animated: Bool = true, restoreFocus: Bool = true) {
         guard isOpen else { return }
         model.panelClosed()
         isOpen = false
@@ -439,20 +473,28 @@ private enum KeyCode {
             let closingPanel = panel
             revealView.reveal(open: false, notchWidth: model.notchWidth, notchHeight: model.notchHeight, duration: 0.11)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.11) { [weak self] in
-                self?.finishClosing(panel: closingPanel, serial: serial)
+                self?.finishClosing(panel: closingPanel, serial: serial, restoreFocus: restoreFocus)
             }
         } else {
             panel.orderOut(nil)
             revealView.reveal(open: false, notchWidth: model.notchWidth, notchHeight: model.notchHeight, duration: 0)
+            if restoreFocus {
+                activatePreviousApp()
+            }
+            schedulePendingAutoPasteIfNeeded()
         }
         writeStatus()
     }
 
-    private func finishClosing(panel closingPanel: NotchPanel, serial: Int) {
+    private func finishClosing(panel closingPanel: NotchPanel, serial: Int, restoreFocus: Bool) {
         // A newer open or close started meanwhile; it owns the panel now.
         guard animationSerial == serial, !isOpen else { return }
         closingPanel.orderOut(nil)
         isClosing = false
+        if restoreFocus {
+            activatePreviousApp()
+        }
+        schedulePendingAutoPasteIfNeeded()
         writeStatus()
     }
 
@@ -461,6 +503,8 @@ private enum KeyCode {
         model.panelClosed()
         // Also cancels a contraction still pending from the previous Space.
         animationSerial += 1
+        autoPasteSerial += 1
+        pendingAutoPasteBatch = nil
         isOpen = false
         isClosing = false
         dismissedAtNotch = false
@@ -474,11 +518,33 @@ private enum KeyCode {
         panel.makeFirstResponder(nil)
     }
 
-    private func returnToPreviousApp() {
-        closeHistory()
+    private func activatePreviousApp() {
         guard let previousApp else { return }
         if previousApp.processIdentifier != ProcessInfo.processInfo.processIdentifier {
             previousApp.activate(options: [])
+        }
+    }
+
+    private func returnToPreviousApp() {
+        let shouldAutoPaste = model.autoPaste
+        let hasArmedBatch = model.imageBatchPaster.isArmed
+        pendingAutoPasteBatch = shouldAutoPaste ? hasArmedBatch : nil
+        closeHistory(animated: true, restoreFocus: true)
+    }
+
+    private func schedulePendingAutoPasteIfNeeded() {
+        guard let isBatch = pendingAutoPasteBatch else { return }
+        pendingAutoPasteBatch = nil
+        autoPasteSerial += 1
+        let serial = autoPasteSerial
+        // Panel is now ordered out; give WindowServer a brief moment to hand key focus back.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
+            guard let self, self.autoPasteSerial == serial, !self.isOpen else { return }
+            if isBatch && self.model.imageBatchPaster.isArmed {
+                self.model.imageBatchPaster.pasteArmedBatchNow()
+            } else {
+                self.model.imageBatchPaster.postSinglePaste()
+            }
         }
     }
 
@@ -504,8 +570,8 @@ private enum KeyCode {
               app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
               NSApp.modalWindow == nil else { return }
         // Clicking a control on a nonactivating panel can hand focus back to the previous app.
-        // Keep the panel open when the pointer is still on it.
-        if isOpen && panel.isOnActiveSpace && panel.frame.contains(NSEvent.mouseLocation) {
+        // Keep the panel open when the pointer is still on it or while dragging a clip out.
+        if isOpen && panel.isOnActiveSpace && (panel.frame.contains(NSEvent.mouseLocation) || NSEvent.pressedMouseButtons != 0) {
             previousApp = app
             return
         }
@@ -520,12 +586,12 @@ private enum KeyCode {
     }
 
     @objc private func sessionResigned() {
-        closeHistory(animated: false)
+        closeHistory(animated: false, restoreFocus: false)
     }
 
     @objc private func systemWillSleep() {
         timingLog.record("system_sleep")
-        closeHistory(animated: false)
+        closeHistory(animated: false, restoreFocus: false)
     }
 
     @objc private func systemDidWake() {

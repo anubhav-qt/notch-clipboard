@@ -2,12 +2,12 @@ import AppKit
 
 /// What came back from the model for one clip.
 enum SortResult {
-    case answer(categoryName: String, title: String?)
+    case answer(categoryName: String, contentTypeName: String?, title: String?)
     case retryLater
     case refused
 }
 
-/// Sorting clips into categories in the background, newest first, one at a time.
+/// Sorting clips into content types and categories in the background, newest first, one at a time.
 extension ClipboardModel {
     /// Sorts the newest unsorted clip, then the next, until none are left.
     func sortNext() {
@@ -23,7 +23,7 @@ extension ClipboardModel {
                 break
             }
             // macOS 26, or a picture that will not decode: no model, just the fallback.
-            store.setCategory(fallbackID(forKind: entry.kind), id: entry.id)
+            store.setCategory(fallbackID(forKind: entry.kind), contentType: .images, id: entry.id)
             changed = true
         }
         if changed {
@@ -31,26 +31,36 @@ extension ClipboardModel {
         }
     }
 
-    /// Forgets every category and starts over, dropping any answer still on its way.
+    /// Forgets auto-sorted categories and starts over, dropping any answer still on its way.
     func sortEverythingAgain() {
         sortingVersion += 1
         sortingTask?.cancel()
         sortingTask = nil
-        store?.resetCategories()
+        store?.resetCategories(validIDs: categoryList.ids)
         sortNext()
     }
 
     /// Where a clip goes when the model can't or won't sort it: images to Creative,
-    /// everything else to Reference. If that category was removed, no category.
+    /// everything else gets no category so it is not asked again.
     func fallbackID(forKind kind: String) -> String {
-        var wanted = ClipCategory.reference.id
-        if kind == "Image" {
-            wanted = ClipCategory.creative.id
-        }
-        if categoryList.ids.contains(wanted) {
-            return wanted
+        if kind == "Image" && categoryList.ids.contains(ClipCategory.creative.id) {
+            return ClipCategory.creative.id
         }
         return ClipCategory.noneID
+    }
+
+    /// Fallback top-left content type when the model refuses or gives an unknown type.
+    func fallbackContentType(forKind kind: String) -> ClipContentType? {
+        switch kind {
+        case "Image":
+            return .images
+        case "Link":
+            return .urls
+        case "Text":
+            return .text
+        default:
+            return nil
+        }
     }
 
     private func smallImage(for entry: ClipboardEntry) -> CGImage? {
@@ -65,11 +75,16 @@ extension ClipboardModel {
         let prompt = CategoryPrompt.text(for: entry)
         let instructions = CategoryPrompt.textInstructions(for: categoryList.categories)
         let names = categoryList.categories.map(\.name)
+        let contentTypes = CategoryPrompt.textContentTypes
         sortingTask = Task { [weak self] in
             var result = SortResult.refused
             do {
-                let name = try await categorizer.category(for: prompt, instructions: instructions, names: names)
-                result = .answer(categoryName: name, title: nil)
+                let answer = try await categorizer.classifyText(
+                    for: prompt,
+                    instructions: instructions,
+                    contentTypes: contentTypes,
+                    categories: names)
+                result = .answer(categoryName: answer.categoryName, contentTypeName: answer.contentTypeName, title: nil)
             } catch CategorizerFailure.retryLater {
                 result = .retryLater
             } catch {
@@ -90,7 +105,10 @@ extension ClipboardModel {
             var result = SortResult.refused
             do {
                 let answer = try await categorizer.describeImage(image, instructions: instructions, names: names)
-                result = .answer(categoryName: answer.categoryName, title: ImageTitle.clean(answer.title))
+                result = .answer(
+                    categoryName: answer.categoryName,
+                    contentTypeName: ClipContentType.images.rawValue,
+                    title: ImageTitle.clean(answer.title))
             } catch CategorizerFailure.retryLater {
                 result = .retryLater
             } catch {
@@ -109,15 +127,23 @@ extension ClipboardModel {
         case .retryLater:
             waitThenSortAgain(version: version)
         case .refused:
-            store.setCategory(fallbackID(forKind: kind), id: id)
+            store.setCategory(fallbackID(forKind: kind), contentType: fallbackContentType(forKind: kind), id: id)
             reload()
             sortNext()
-        case .answer(let name, let title):
+        case .answer(let name, let typeName, let title):
             var categoryID = fallbackID(forKind: kind)
             if let match = categoryList.categories.first(where: { $0.name == name }) {
                 categoryID = match.id
             }
-            store.setCategory(categoryID, title: title, id: id)
+            var resolvedType = fallbackContentType(forKind: kind)
+            if let typeName, let parsed = ClipContentType(rawValue: typeName) {
+                if (kind == "Text" || kind == "Link") && parsed != .images {
+                    resolvedType = parsed
+                } else if kind == "Image" {
+                    resolvedType = .images
+                }
+            }
+            store.setCategory(categoryID, contentType: resolvedType, title: title, id: id)
             reload()
             sortNext()
         }

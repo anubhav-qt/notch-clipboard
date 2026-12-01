@@ -4,6 +4,14 @@ import CryptoKit
 let clipboardDataDirectory = FileManager.default.homeDirectoryForCurrentUser
     .appendingPathComponent("Library/Application Support/Notch Clipboard", isDirectory: true)
 
+/// Top-left content type assigned automatically by Apple Intelligence.
+enum ClipContentType: String, CaseIterable, Equatable {
+    case text = "Text"
+    case urls = "URLs"
+    case numbers = "Numbers"
+    case images = "Images"
+}
+
 struct ClipboardRepresentation {
     let type: String
     let data: Data
@@ -20,8 +28,16 @@ struct ClipboardEntry {
     let items: [ClipboardItem]
     /// The id of the category this clip was sorted into, `ClipCategory.noneID`, or nil while unsorted.
     var categoryID: String?
+    /// True when the user picked this clip's category by hand so auto-sorting keeps it.
+    var isManualCategory = false
+    /// Top-left type from Apple Intelligence (Text, URLs, Numbers, Images), or nil until sorted.
+    var contentType: ClipContentType?
     /// A short name the on-device model wrote for an image.
     var title: String?
+    /// Text found inside an image by Vision OCR; nil while unread, empty when none was found.
+    var recognizedText: String?
+    /// Optional user label shown in place of sensitive text or images while hidden.
+    var hiddenLabel: String?
     var propertyList: [String: Any] {
         var rawItems: [[[String: Any]]] = []
         for item in items {
@@ -35,8 +51,20 @@ struct ClipboardEntry {
         if let categoryID {
             list["category"] = categoryID
         }
+        if isManualCategory {
+            list["manualCategory"] = true
+        }
+        if let contentType {
+            list["contentType"] = contentType.rawValue
+        }
         if let title {
             list["title"] = title
+        }
+        if let recognizedText {
+            list["recognizedText"] = recognizedText
+        }
+        if let hiddenLabel {
+            list["hiddenLabel"] = hiddenLabel
         }
         return list
     }
@@ -65,7 +93,16 @@ struct ClipboardEntry {
         if let storedCategory = propertyList["category"] as? String {
             categoryID = ClipCategory.id(fromStored: storedCategory)
         }
+        isManualCategory = (propertyList["manualCategory"] as? Bool) ?? false
+        if let storedType = propertyList["contentType"] as? String {
+            contentType = ClipContentType(rawValue: storedType)
+        }
+        if kind == "Image" && contentType == nil {
+            contentType = .images
+        }
         title = propertyList["title"] as? String
+        recognizedText = propertyList["recognizedText"] as? String
+        hiddenLabel = propertyList["hiddenLabel"] as? String
     }
     init(items: [ClipboardItem], source: String) {
         self.items = items
@@ -98,6 +135,7 @@ struct ClipboardEntry {
         } else if !types.isDisjoint(with: ["public.png", "public.tiff", "public.jpeg", "public.heic"]) {
             kind = "Image"
             label = "Copied image / screenshot"
+            contentType = .images
         } else if types.contains("com.adobe.pdf") {
             kind = "PDF"
             label = "Copied PDF"
@@ -106,11 +144,36 @@ struct ClipboardEntry {
             label = text("public.utf8-plain-text") ?? text("public.url") ?? "Rich text"
         }
     }
+    /// The top-left tab this clip belongs to. Uses Apple Intelligence's answer once ready.
+    var effectiveContentType: ClipContentType? {
+        if let contentType {
+            return contentType
+        }
+        switch kind {
+        case "Image":
+            return .images
+        case "Link":
+            return .urls
+        case "Text":
+            return .text
+        default:
+            return nil
+        }
+    }
+    var needsContentType: Bool {
+        contentType == nil && (kind == "Text" || kind == "Link")
+    }
     func matches(_ query: String) -> Bool {
         if query.isEmpty {
             return true
         }
+        if let hiddenLabel {
+            return hiddenLabel.localizedCaseInsensitiveContains(query)
+        }
         if let title, title.localizedCaseInsensitiveContains(query) {
+            return true
+        }
+        if let recognizedText, !recognizedText.isEmpty, recognizedText.localizedCaseInsensitiveContains(query) {
             return true
         }
         return label.localizedCaseInsensitiveContains(query)
@@ -138,6 +201,29 @@ struct ClipboardEntry {
         }
         return nil
     }
+    var firstFileURL: URL? {
+        let representations = items.flatMap(\.representations)
+        guard let match = representations.first(where: { $0.type == "public.file-url" }),
+              let raw = String(data: match.data, encoding: .utf8) else {
+            return nil
+        }
+        return URL(string: raw)
+    }
+    var firstWebURL: URL? {
+        let representations = items.flatMap(\.representations)
+        if let match = representations.first(where: { $0.type == "public.url" }),
+           let raw = String(data: match.data, encoding: .utf8),
+           let url = URL(string: raw) {
+            return url
+        }
+        if effectiveContentType == .urls,
+           let raw = plainText?.trimmingCharacters(in: .whitespacesAndNewlines),
+           let url = URL(string: raw),
+           url.scheme != nil {
+            return url
+        }
+        return nil
+    }
 }
 
 private final class StorageStatus: @unchecked Sendable {
@@ -152,7 +238,7 @@ private final class StorageStatus: @unchecked Sendable {
 }
 
 enum ClipboardFilter: String, CaseIterable {
-    case all = "All", text = "Text", images = "Images", saved = "Saved"
+    case all = "All", text = "Text", urls = "URLs", numbers = "Numbers", images = "Images"
 }
 
 @MainActor final class ClipboardStore {
@@ -209,17 +295,25 @@ enum ClipboardFilter: String, CaseIterable {
         }
     }
     var error: String? { storageStatus.get() ?? imageStatus.get() ?? notice }
+    var pasteboard: NSPasteboard { board }
     func entry(id: String) -> ClipboardEntry? {
         entries.first { $0.id == id } ?? savedEntries.first { $0.id == id }
     }
     func isSaved(id: String) -> Bool { savedEntries.contains { $0.id == id } }
-    func filteredEntries(_ filter: ClipboardFilter, categoryID: String? = nil, query: String = "") -> [ClipboardEntry] {
+    func filteredEntries(_ filter: ClipboardFilter, savedOnly: Bool = false, categoryID: String? = nil, query: String = "") -> [ClipboardEntry] {
+        let base = savedOnly ? savedEntries : entries
         let candidates: [ClipboardEntry]
         switch filter {
-        case .all: candidates = entries
-        case .text: candidates = entries.filter { $0.kind == "Text" || $0.kind == "Link" }
-        case .images: candidates = entries.filter { $0.kind == "Image" }
-        case .saved: candidates = savedEntries
+        case .all:
+            candidates = base
+        case .text:
+            candidates = base.filter { $0.effectiveContentType == .text }
+        case .urls:
+            candidates = base.filter { $0.effectiveContentType == .urls }
+        case .numbers:
+            candidates = base.filter { $0.effectiveContentType == .numbers }
+        case .images:
+            candidates = base.filter { $0.effectiveContentType == .images }
         }
         var matches: [ClipboardEntry] = []
         for entry in candidates {
@@ -232,39 +326,108 @@ enum ClipboardFilter: String, CaseIterable {
         }
         return matches
     }
-    /// The newest clip that still needs sorting. A category that no longer exists counts as none yet.
+    /// The newest clip that still needs sorting or a content type. A category that no longer exists counts as none yet.
     func nextUnsorted(validIDs: Set<String>) -> ClipboardEntry? {
-        for entry in entries + savedEntries {
-            guard let categoryID = entry.categoryID else { return entry }
-            if categoryID != ClipCategory.noneID && !validIDs.contains(categoryID) {
-                return entry
+        func needsSort(_ entry: ClipboardEntry) -> Bool {
+            if entry.needsContentType {
+                return true
             }
+            guard let categoryID = entry.categoryID else { return true }
+            return categoryID != ClipCategory.noneID && !validIDs.contains(categoryID)
+        }
+        for entry in entries where needsSort(entry) {
+            return entry
+        }
+        for entry in savedEntries where needsSort(entry) {
+            return entry
         }
         return nil
     }
-    /// Stores a sorting answer. A title is only written once, so it never flickers.
-    func setCategory(_ categoryID: String, title: String? = nil, id: String) {
-        if let index = entries.firstIndex(where: { $0.id == id }) {
-            entries[index].categoryID = categoryID
-            if entries[index].title == nil {
-                entries[index].title = title
+    /// Stores a sorting answer. Manual categories and existing image titles are kept.
+    func setCategory(_ categoryID: String, contentType: ClipContentType? = nil, title: String? = nil, manual: Bool = false, id: String) {
+        func update(_ entry: inout ClipboardEntry) {
+            if manual {
+                entry.categoryID = categoryID
+                entry.isManualCategory = true
+            } else if !entry.isManualCategory || entry.categoryID == nil {
+                entry.categoryID = categoryID
+            }
+            if let contentType, entry.kind == "Text" || entry.kind == "Link" || entry.kind == "Image" {
+                entry.contentType = contentType
+            }
+            if entry.title == nil {
+                entry.title = title
             }
         }
+        if let index = entries.firstIndex(where: { $0.id == id }) {
+            update(&entries[index])
+        }
         if let index = savedEntries.firstIndex(where: { $0.id == id }) {
-            savedEntries[index].categoryID = categoryID
-            if savedEntries[index].title == nil {
-                savedEntries[index].title = title
-            }
+            update(&savedEntries[index])
             save()
         }
     }
-    /// Forgets every category, so all clips are sorted again. Titles are kept.
-    func resetCategories() {
+    /// The newest image clip that has not had Vision OCR run yet.
+    func nextNeedingOCR() -> ClipboardEntry? {
+        for entry in entries where entry.kind == "Image" && entry.recognizedText == nil {
+            return entry
+        }
+        for entry in savedEntries where entry.kind == "Image" && entry.recognizedText == nil {
+            return entry
+        }
+        return nil
+    }
+    /// Stores Vision OCR text for an image clip (empty string marks no text found).
+    func setRecognizedText(_ text: String, id: String) {
+        if let index = entries.firstIndex(where: { $0.id == id }) {
+            entries[index].recognizedText = text
+        }
+        if let index = savedEntries.firstIndex(where: { $0.id == id }) {
+            savedEntries[index].recognizedText = text
+            save()
+        }
+    }
+    /// Sets or clears the user's hidden label on one clip. Original clipboard items are untouched.
+    func setHiddenLabel(_ label: String?, id: String) {
+        if let index = entries.firstIndex(where: { $0.id == id }) {
+            entries[index].hiddenLabel = label
+        }
+        if let index = savedEntries.firstIndex(where: { $0.id == id }) {
+            savedEntries[index].hiddenLabel = label
+            save()
+        }
+    }
+    /// Deletes one entry from history, and optionally from Saved too.
+    @discardableResult func delete(id: String, includingSaved: Bool) -> Bool {
+        let oldHistoryCount = entries.count
+        entries.removeAll { $0.id == id }
+        var removed = entries.count != oldHistoryCount
+        if includingSaved && isSaved(id: id) {
+            if !savingAvailable {
+                return false
+            }
+            savedEntries.removeAll { $0.id == id }
+            save()
+            removed = true
+        }
+        return removed
+    }
+    /// Forgets auto-sorted categories so clips are sorted again. Manual picks, content types, and titles stay.
+    func resetCategories(validIDs: Set<String> = []) {
+        func reset(_ entry: inout ClipboardEntry) {
+            if entry.isManualCategory {
+                if let current = entry.categoryID, validIDs.contains(current) {
+                    return
+                }
+                entry.isManualCategory = false
+            }
+            entry.categoryID = nil
+        }
         for index in entries.indices {
-            entries[index].categoryID = nil
+            reset(&entries[index])
         }
         for index in savedEntries.indices {
-            savedEntries[index].categoryID = nil
+            reset(&savedEntries[index])
         }
         if !savedEntries.isEmpty {
             save()
@@ -292,6 +455,11 @@ enum ClipboardFilter: String, CaseIterable {
         guard let items = Self.read(board), current == board.changeCount else { return false }
         let source = NSWorkspace.shared.frontmostApplication?.localizedName ?? "Application"
         let entry = ClipboardEntry(items: items, source: source)
+        if isSaved(id: entry.id) {
+            let hadNotice = notice != nil
+            notice = nil
+            return hadNotice
+        }
         insert(entry)
         notice = nil
         if savesImagesAsFiles && entry.kind == "Image" {
@@ -325,13 +493,20 @@ enum ClipboardFilter: String, CaseIterable {
         return true
     }
     /// The first id ends up on top when history is reordered.
-    private func markUsedInOrder(_ ids: [String]) {
+    func markUsedInOrder(_ ids: [String]) {
         for id in ids.reversed() {
             markUsed(id: id)
         }
     }
-    /// A used clip joins history if it is new to this session (a saved item), and moves up only when reordering.
+    /// Keeps the store's change count in sync after an internal write, so poll skips it.
+    func syncChangeCount() {
+        changeCount = board.changeCount
+    }
+    /// Moves a used non-saved clip up when reordering is on. Saved clips stay out of recent history.
     private func markUsed(id: String) {
+        if isSaved(id: id) {
+            return
+        }
         guard var entry = entry(id: id) else { return }
         entry.created = Date().timeIntervalSince1970
         insert(entry)
@@ -349,7 +524,7 @@ enum ClipboardFilter: String, CaseIterable {
     }
     /// The clip as clipboard items. With image files on, each picture also carries its PNG file,
     /// so it pastes as a file in Finder and upload boxes and as a picture everywhere else.
-    private func pasteboardItems(for entry: ClipboardEntry) -> [NSPasteboardItem] {
+    func pasteboardItems(for entry: ClipboardEntry) -> [NSPasteboardItem] {
         let files = imageFilesForPasting(entry)
         var items: [NSPasteboardItem] = []
         for (index, value) in entry.items.enumerated() {
@@ -363,6 +538,24 @@ enum ClipboardFilter: String, CaseIterable {
             items.append(item)
         }
         return items
+    }
+    /// The raw representation dictionaries for one image entry, including its PNG file URL when enabled.
+    func imageRepresentations(for entry: ClipboardEntry) -> [[(type: NSPasteboard.PasteboardType, data: Data)]] {
+        let files = imageFilesForPasting(entry)
+        var result: [[(type: NSPasteboard.PasteboardType, data: Data)]] = []
+        for (index, value) in entry.items.enumerated() {
+            var reps: [(type: NSPasteboard.PasteboardType, data: Data)] = []
+            if index < files.count, let file = files[index], let fileData = file.absoluteString.data(using: .utf8) {
+                reps.append((.fileURL, fileData))
+            }
+            for representation in value.representations {
+                reps.append((NSPasteboard.PasteboardType(representation.type), representation.data))
+            }
+            if !reps.isEmpty {
+                result.append(reps)
+            }
+        }
+        return result
     }
     /// The PNG files for an image clip, written now if missing. Empty when the setting is off,
     /// the clip is not an image, or a file cannot be written; the picture still pastes then.
@@ -393,8 +586,11 @@ enum ClipboardFilter: String, CaseIterable {
     func clear() { entries.removeAll() }
     func shutdown() { writer.sync {} }
     /// Copying the same content again keeps its category and title.
-    /// Without reordering, a clip already in history also keeps its place and age.
+    /// Saved clips never re-enter recent history, and without reordering an existing clip keeps its place.
     private func insert(_ entry: ClipboardEntry) {
+        if isSaved(id: entry.id) {
+            return
+        }
         if !reordersHistory && entries.contains(where: { $0.id == entry.id }) {
             return
         }
@@ -402,9 +598,19 @@ enum ClipboardFilter: String, CaseIterable {
         if let known = self.entry(id: entry.id) {
             if newEntry.categoryID == nil {
                 newEntry.categoryID = known.categoryID
+                newEntry.isManualCategory = known.isManualCategory
+            }
+            if newEntry.contentType == nil {
+                newEntry.contentType = known.contentType
             }
             if newEntry.title == nil {
                 newEntry.title = known.title
+            }
+            if newEntry.recognizedText == nil {
+                newEntry.recognizedText = known.recognizedText
+            }
+            if newEntry.hiddenLabel == nil {
+                newEntry.hiddenLabel = known.hiddenLabel
             }
         }
         entries.removeAll { $0.id == entry.id }

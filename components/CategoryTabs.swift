@@ -37,10 +37,9 @@ struct CategoryTabs: View {
     }
 }
 
-/// Every category after the first three, then Add/Edit categories.
+/// Every category after the first three.
 struct MoreMenu: View {
     @ObservedObject var model: ClipboardModel
-    @Environment(\.accent) private var accent
 
     var body: some View {
         Dropdown {
@@ -49,17 +48,11 @@ struct MoreMenu: View {
                     model.selectCategory(category.id)
                 }
             }
-            if !model.categoryList.more.isEmpty {
-                DropdownDivider()
-            }
-            DropdownRow(title: "Add/Edit categories", symbol: "pencil", tint: accent) {
-                model.editCategories()
-            }
         }
     }
 }
 
-/// Behind the gear: the Reorder history and Save images as files switches, and Quit.
+/// Behind the gear: switches, Add/Edit categories, and Quit.
 struct SettingsMenu: View {
     @ObservedObject var model: ClipboardModel
     let onQuit: () -> Void
@@ -72,6 +65,12 @@ struct SettingsMenu: View {
             SettingsSwitchRow(title: "Save images as files",
                               help: "Keep copied images as PNG files in Pictures › Notch Clipboard, and paste them as files",
                               isOn: $model.savesImagesAsFiles)
+            SettingsSwitchRow(title: "Auto-paste",
+                              help: "Paste a clip right away after picking it",
+                              isOn: $model.autoPaste)
+            DropdownRow(title: "Add/Edit categories") {
+                model.editCategories()
+            }
             DropdownDivider()
             DropdownRow(title: "Quit Clipboard", action: onQuit)
         }

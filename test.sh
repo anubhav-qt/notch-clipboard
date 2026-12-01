@@ -32,3 +32,5 @@ run_test CategoryListTests "$PROJECT_DIR/ClipCategory.swift" "$PROJECT_DIR/Categ
 run_test SelectionTests $LIBRARY_SOURCES "$PROJECT_DIR/SelectionTests.swift"
 run_test AccentTests $LIBRARY_SOURCES "$PROJECT_DIR/AccentTests.swift"
 run_test ImageFilesTests $LIBRARY_SOURCES "$PROJECT_DIR/ImageFilesTests.swift"
+run_test ImageBatchAndPreviewTests $LIBRARY_SOURCES "$PROJECT_DIR/ImageBatchAndPreviewTests.swift"
+run_test KeyboardAndFeatureTests $LIBRARY_SOURCES "$PROJECT_DIR/KeyboardAndFeatureTests.swift"

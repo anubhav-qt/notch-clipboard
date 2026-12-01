@@ -74,7 +74,7 @@ struct ClipSelection: Equatable {
         }
     }
 
-    /// Picked text joined with one space. Each piece is trimmed and blank pieces are skipped.
+    /// Picked text joined with a newline. Each piece is trimmed and blank pieces are skipped.
     static func join(_ pieces: [String]) -> String {
         var kept: [String] = []
         for piece in pieces {
@@ -83,7 +83,7 @@ struct ClipSelection: Equatable {
                 kept.append(trimmed)
             }
         }
-        return kept.joined(separator: " ")
+        return kept.joined(separator: "\n")
     }
 
     private static func note(blocking tapped: PickGroup) -> String {

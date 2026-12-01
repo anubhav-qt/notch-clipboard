@@ -3,18 +3,21 @@ import Foundation
 @main struct CategoryListTests {
     static func main() {
         let starter = CategoryList.starter
-        assert(starter.categories.map(\.name) == ["Work", "Personal", "Creative", "Reference"])
+        assert(starter.categories.map(\.name) == ["Work", "Personal", "Creative"])
         assert(!starter.allIsLast, "All is first by default")
         let names = starter.tabs.map(tabName)
-        assert(names == ["All", "Work", "Personal", "Creative", "More"], "\(names)")
-        assert(starter.more.map(\.name) == ["Reference"])
+        assert(names == ["All", "Work", "Personal", "Creative"], "\(names)")
+        assert(starter.more.isEmpty, "No overflow categories by default")
         var last = starter
         last.allIsLast = true
-        assert(last.tabs.map(tabName) == ["Work", "Personal", "Creative", "All", "More"])
+        assert(last.tabs.map(tabName) == ["Work", "Personal", "Creative", "All"])
+        let four = CategoryList(categories: [.work, .personal, .creative, ClipCategory(id: "extra", name: "Travel")], allIsLast: false)
+        assert(four.tabs.map(tabName) == ["All", "Work", "Personal", "Creative", "More"], "More appears once a fourth category exists")
+        assert(four.more.map(\.name) == ["Travel"])
         let two = CategoryList(categories: [.work, .personal], allIsLast: false)
-        assert(two.tabs.map(tabName) == ["All", "Work", "Personal", "More"], "More stays for Add/Edit")
+        assert(two.tabs.map(tabName) == ["All", "Work", "Personal"], "More stays hidden with fewer than four categories")
         assert(two.more.isEmpty)
-        print("PASS: tabs are All, the first three and More; All can go last; More is always there")
+        print("PASS: starters omit Reference; More appears only when more than three categories exist")
 
         var draft = CategoryDraft(starter)
         assert(draft.problem == nil && draft.result == starter)
@@ -31,7 +34,7 @@ import Foundation
         draft.rename(id: "work", to: "Café 👋🏽 <b>&\"x\"")
         assert(draft.problem == nil && draft.result!.categories[0].name == "Café 👋🏽 <b>&\"x\"")
         draft.rename(id: "missing", to: "ghost")
-        assert(draft.rows.count == 4)
+        assert(draft.rows.count == 3)
         print("PASS: empty, spaces-only, same-name and too-long names are caught; odd characters are fine")
 
         var full = CategoryDraft(starter)
@@ -40,7 +43,7 @@ import Foundation
             added.append(id)
             full.rename(id: id, to: "Extra \(added.count)")
         }
-        assert(full.rows.count == ClipCategory.maxCount && !full.canAdd && added.count == 6)
+        assert(full.rows.count == ClipCategory.maxCount && !full.canAdd && added.count == 7)
         assert(full.add() == nil, "An 11th category is refused")
         assert(Set(added).count == added.count, "New rows get their own ids")
         for row in full.rows {
@@ -52,13 +55,13 @@ import Foundation
 
         var moving = CategoryDraft(starter)
         moving.move(id: "work", to: 2)
-        assert(moving.rows.map(\.id) == ["personal", "creative", "work", "reference"])
+        assert(moving.rows.map(\.id) == ["personal", "creative", "work"])
         moving.move(id: "work", to: -5)
-        assert(moving.rows.map(\.id) == ["work", "personal", "creative", "reference"])
+        assert(moving.rows.map(\.id) == ["work", "personal", "creative"])
         moving.move(id: "work", to: 99)
-        assert(moving.rows.map(\.id) == ["personal", "creative", "reference", "work"])
+        assert(moving.rows.map(\.id) == ["personal", "creative", "work"])
         moving.move(id: "ghost", to: 0)
-        assert(moving.rows.count == 4)
+        assert(moving.rows.count == 3)
         print("PASS: moving stops at either end and ignores unknown rows")
 
         let suite = UUID().uuidString
@@ -96,8 +99,9 @@ import Foundation
         let instructions = CategoryPrompt.textInstructions(for: [ClipCategory(id: "x", name: "Recipes"), .work])
         assert(instructions.contains("one of 2 groups"))
         assert(instructions.contains("\nRecipes\n"))
-        assert(!instructions.contains("Use Reference"), "No catch-all line once Reference is gone")
-        print("PASS: only unchanged starters carry a hint, and the prompt lists the user's names in order")
+        assert(instructions.contains("URLs:") && instructions.contains("Numbers:"))
+        assert(!instructions.contains("Use Reference"), "Reference is no longer in instructions")
+        print("PASS: only unchanged starters carry a hint, and the prompt lists categories and content types")
     }
 
     static func tabName(_ tab: CategoryTab) -> String {

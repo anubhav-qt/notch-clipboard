@@ -7,10 +7,12 @@ struct AccentColor: Equatable {
     let green: Double
     let blue: Double
 
+    static let defaultColor = AccentColor(red: 212.0 / 255, green: 207.0 / 255, blue: 207.0 / 255)
     static let purple = AccentColor(red: 191.0 / 255, green: 165.0 / 255, blue: 1)
 
-    /// Ready-made choices. Purple, the default, comes first.
+    /// Ready-made choices. The default stone grey comes first.
     static let presets: [AccentPreset] = [
+        AccentPreset(name: "Stone", color: defaultColor),
         AccentPreset(name: "Purple", color: purple),
         AccentPreset(name: "Coral", color: AccentColor(red: 1, green: 122.0 / 255, blue: 107.0 / 255)),
         AccentPreset(name: "Amber", color: AccentColor(red: 242.0 / 255, green: 166.0 / 255, blue: 90.0 / 255)),

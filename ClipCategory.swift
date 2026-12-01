@@ -8,10 +8,9 @@ struct ClipCategory: Equatable, Codable {
     static let work = ClipCategory(id: "work", name: "Work")
     static let personal = ClipCategory(id: "personal", name: "Personal")
     static let creative = ClipCategory(id: "creative", name: "Creative")
-    static let reference = ClipCategory(id: "reference", name: "Reference")
 
     /// What a new install starts with.
-    static let starters = [work, personal, creative, reference]
+    static let starters = [work, personal, creative]
 
     /// Marks a clip that was sorted but fits no category, so it is not sent again.
     static let noneID = "none"
@@ -30,8 +29,6 @@ struct ClipCategory: Equatable, Codable {
             return "the user's own life. Messages to friends or family, addresses, phone numbers, plans, shopping lists, bills, rent, health."
         case Self.creative.id:
             return "making things. Drafts, ideas, quotes, stories, poems, design notes, colour codes like #FF7A6B, images."
-        case Self.reference.id:
-            return "kept to look up later. Links, facts, definitions, how-tos, numbers with no clear owner."
         default:
             return nil
         }
@@ -41,6 +38,9 @@ struct ClipCategory: Equatable, Codable {
     static func id(fromStored value: String) -> String {
         if let starter = starters.first(where: { $0.name == value }) {
             return starter.id
+        }
+        if value == "Reference" {
+            return "reference"
         }
         return value
     }

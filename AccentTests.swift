@@ -2,6 +2,9 @@ import AppKit
 
 @main struct AccentTests {
     @MainActor static func main() {
+        assert(AccentColor.defaultColor.hex == "#D4CFCF")
+        assert(AccentColor(hex: "#D4CFCF") == .defaultColor)
+        assert(AccentColor(hex: "d4cfcf") == .defaultColor)
         assert(AccentColor.purple.hex == "#BFA5FF")
         assert(AccentColor(hex: "#BFA5FF") == .purple)
         assert(AccentColor(hex: "bfa5ff") == .purple)
@@ -88,10 +91,10 @@ import AppKit
         assert(HueBar.hue(at: 50, width: 0) == 0)
         print("PASS: dragging past either end of the hue bar stays in range")
 
-        assert(AccentColor.presets.first?.color == .purple)
+        assert(AccentColor.presets.first?.color == .defaultColor)
         assert(Set(AccentColor.presets.map(\.name)).count == AccentColor.presets.count)
         assert(Set(AccentColor.presets.map(\.color.hex)).count == AccentColor.presets.count)
-        print("PASS: presets start with purple and have no duplicates")
+        print("PASS: presets start with D4CFCF and have no duplicates")
 
         let suite = UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
@@ -103,18 +106,18 @@ import AppKit
             ClipboardModel(store: ClipboardStore(board: board, file: file), categorizer: nil, defaults: defaults)
         }
         let first = makeModel()
-        assert(first.accent == .purple)
-        let coral = AccentColor.presets[1].color
+        assert(first.accent == .defaultColor)
+        let coral = AccentColor.presets[2].color
         first.accent = coral
         assert(defaults.string(forKey: ClipboardModel.accentKey) == coral.hex)
         assert(makeModel().accent == coral)
         first.resetAccent()
-        assert(first.accent == .purple)
-        assert(makeModel().accent == .purple)
+        assert(first.accent == .defaultColor)
+        assert(makeModel().accent == .defaultColor)
         defaults.set("not a colour", forKey: ClipboardModel.accentKey)
-        assert(makeModel().accent == .purple)
+        assert(makeModel().accent == .defaultColor)
         defaults.set(42, forKey: ClipboardModel.accentKey)
-        assert(makeModel().accent == .purple)
-        print("PASS: the chosen accent survives a relaunch, resets to purple and ignores bad stored values")
+        assert(makeModel().accent == .defaultColor)
+        print("PASS: the chosen accent survives a relaunch, resets to D4CFCF and ignores bad stored values")
     }
 }

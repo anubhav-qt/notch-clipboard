@@ -6,15 +6,18 @@ import SwiftUI
 struct HoverRegion: NSViewRepresentable {
     var cornerRadius: CGFloat = 7
     let onChange: (Bool) -> Void
+    var onMove: ((CGPoint) -> Void)? = nil
     func makeNSView(context: Context) -> HoverTrackingView {
         let view = HoverTrackingView()
         view.onChange = onChange
+        view.onMove = onMove
         view.cornerRadius = cornerRadius
         view.hoverEnabled = context.environment.isEnabled
         return view
     }
     func updateNSView(_ view: HoverTrackingView, context: Context) {
         view.onChange = onChange
+        view.onMove = onMove
         view.cornerRadius = cornerRadius
         view.hoverEnabled = context.environment.isEnabled
     }
@@ -23,9 +26,11 @@ struct HoverRegion: NSViewRepresentable {
 final class HoverTrackingView: NSView {
     private static let liveViews = NSHashTable<HoverTrackingView>.weakObjects()
     var onChange: ((Bool) -> Void)?
+    var onMove: ((CGPoint) -> Void)?
     var cornerRadius: CGFloat = 7
     var hoverEnabled = true
     private(set) var hovered = false
+    private var lastReportedPoint: CGPoint?
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -58,12 +63,29 @@ final class HoverTrackingView: NSView {
     }
     private func updatePointer(windowPoint: NSPoint) {
         guard hoverEnabled && !isHiddenOrHasHiddenAncestor else {
+            lastReportedPoint = nil
             setHovered(false)
             return
         }
         let location = convert(windowPoint, from: nil)
         let outline = NSBezierPath(roundedRect: bounds, xRadius: cornerRadius, yRadius: cornerRadius)
-        setHovered(visibleRect.contains(location) && outline.contains(location))
+        let inside = visibleRect.contains(location) && outline.contains(location)
+        setHovered(inside)
+        if inside, let onMove, let window {
+            let panelPoint = CGPoint(x: windowPoint.x, y: window.frame.height - windowPoint.y)
+            let moved: Bool
+            if let last = lastReportedPoint {
+                moved = abs(last.x - panelPoint.x) >= 0.5 || abs(last.y - panelPoint.y) >= 0.5
+            } else {
+                moved = true
+            }
+            if moved {
+                lastReportedPoint = panelPoint
+                onMove(panelPoint)
+            }
+        } else {
+            lastReportedPoint = nil
+        }
     }
     /// Native entered/exited events remain the fast path. Sampling repairs an
     /// omitted event after scrolling, reparenting, or a compositor/Space change.
