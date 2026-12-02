@@ -6,7 +6,7 @@ Local macOS clipboard history in your MacBook's notch. Hover the notch or press 
 
 - Auto-filters (`All`, `Text`, `URLs`, `Numbers`, `Images`) and custom categories using on-device Apple Intelligence.
 - Built-in Vision OCR searches words inside copied screenshots.
-- Multi-select joins text with newlines or pastes images in order on `Cmd + V`.
+- Multi-select (Shift-click, `Shift+Return`, or Select) joins text or pastes images in order.
 - Hover or click image thumbnails to preview, drag clips out, or enable Auto-paste.
 - Hide clips behind custom labels, delete one item, and keep Saved clips across restarts.
 - Keyboard control (`i`/`k`/`j`/`l` or arrows, `q`/`e`, `s`, `Option+s`, `Option+d`, `/`, `Shift+Return`, `Return`, `Esc`).

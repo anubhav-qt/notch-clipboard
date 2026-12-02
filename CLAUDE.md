@@ -13,19 +13,12 @@ history panel. Built with plain `swiftc` (no Xcode project), targets macOS 14.
 - `components/`: every SwiftUI view. Reuse these; new UI goes here too.
 - `*Tests.swift`: one small executable per area, run by the scripts below.
 - `sources.zsh`: shared source lists, plugin path and `-target` for all scripts.
-- `docs/redesign-plan.md`: agreed 1.2 design (replaced in parts by 1.3).
-- `docs/plan-1.3.md`: 1.3 spec and decisions, built and installed.
-- `docs/handoff-prompt.md`: exact state of the 1.3 work and what is left.
-- `demo/`: Remotion demo film (67 s) on the owner's live wallpaper, dark mode. The panel is drawn
-  from the components' numbers; the camera keeps the notch at top centre. `npm run setup` (fonts,
-  symbols, wallpaper; not in git), `npm run render` writes `demo/out/`. Story in `src/script.ts`.
-- 1.3 files: `CategoryList` (list, tabs, edit draft), `ClipSorting` (model sorting),
-  `ClipSelection` (Select mode picks).
+- `CategoryList` (list, tabs, edit draft), `ClipSorting` (model sorting), `ClipSelection` (Select mode picks).
 
 ## Commands
 - `./build.sh`, `./install.sh` (installs to ~/Applications and restarts it).
 - `./test.sh` unit tests (`./test.sh ImageFilesTests` runs one); `./test-ui-inputs.sh` native clicks on a test panel
-  (`palette` or `settings` as argument runs only those; run only what you changed);
+  (`palette`, `settings`, or `select` as argument runs only those; run only what you changed);
   `./test-saved-removal.sh`, `./test-presentation.sh`; `./test-live.sh` drives the
   installed app and moves the real pointer; `./test-spaces.sh` opens windows.
 
@@ -38,7 +31,9 @@ history panel. Built with plain `swiftc` (no Xcode project), targets macOS 14.
   categories lives in Settings under Save images as files. Clicking a row's chip opens a
   modal to switch or create a category; manual picks stay locked across auto re-sorts.
 - FoundationModels is weak-linked; guard with `#available(macOS 26, *)`.
-- Select mode joins multiple text clips with newlines. Selecting multiple images arms
+- Select mode joins multiple text clips with newlines (entered via the Select icon, `Shift + Return`,
+  or Shift-clicking anywhere in a clip row; finished with Done, Return, or Enter, pasting when
+  Auto-paste is on or copying otherwise). Selecting multiple images arms
   `ImageBatchPaster` (requests Accessibility once on first install) to rapidly paste each
   image in order on Cmd+V with no separator, repeating until something new is copied.
 - Image thumbnails float a larger preview beside the cursor on hover (isolated in
@@ -69,4 +64,4 @@ history panel. Built with plain `swiftc` (no Xcode project), targets macOS 14.
 - UI tests type before any `screenImage`: screencapture takes keyboard focus away.
 - Icon colour checks in UIInputTests read the screen (`screenImage`): offscreen
   `cacheDisplay` paints the palette symbol white under the panel clip.
-- Git: main on github.com/anubhav-qt/notch-clipboard (public, MIT), tags v1, v1.1 and v2 (app version in `build.sh`). `release/` (ignored) holds each zip and sha256, made with `ditto`.
+- Git: main on github.com/anubhav-qt/notch-clipboard (public, MIT), tags v1, v1.1, v2 and v2.1 (app version in `build.sh`). `release/` (ignored) holds each zip and sha256, made with `ditto`.
