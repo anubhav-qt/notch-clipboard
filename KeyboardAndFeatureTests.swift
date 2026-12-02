@@ -272,6 +272,52 @@ private final class SpyPasteKeyPoster: PasteKeyPoster {
         // If something new is copied before auto-paste fires, pasteArmedBatchNow must disarm and skip pasting.
         board.clearContents(); board.setString("external copy", forType: .string)
         assert(!paster.pasteArmedBatchNow() && !paster.isArmed)
+
+        // Shift-click multi-select finishing via Return or Done respects Auto-paste (paste if on, copy-only if off).
+        board.clearContents(); board.setString("piece-a", forType: .string); model.poll()
+        board.clearContents(); board.setString("piece-b", forType: .string); model.poll()
+        let pieceA = model.entries.first { $0.title == "piece-a" }!
+        let pieceB = model.entries.first { $0.title == "piece-b" }!
+        model.selected = {
+            guard model.autoPaste else { return }
+            if model.imageBatchPaster.isArmed {
+                _ = model.imageBatchPaster.pasteArmedBatchNow()
+            } else {
+                model.imageBatchPaster.postSinglePaste()
+            }
+        }
+        model.autoPaste = false
+        poster.postedTags.removeAll()
+        model.handleRowClick(pieceB, shiftHeld: true)
+        model.handleRowClick(pieceA, shiftHeld: true)
+        assert(PanelKeyHandler.handle(keyCode: PanelKeyCode.returnKey, modifiers: [], isEditingText: false, model: model) == .handled)
+        assert(!model.isSelecting && board.string(forType: .string) == "piece-b\npiece-a")
+        assert(poster.postedTags.isEmpty, "With Auto-paste off, finishing Shift-click selection copies without pasting")
+
+        model.autoPaste = true
+        model.handleRowClick(pieceA, shiftHeld: true)
+        model.handleRowClick(pieceB, shiftHeld: true)
+        assert(PanelKeyHandler.handle(keyCode: PanelKeyCode.enter, modifiers: [.numericPad], isEditingText: false, model: model) == .handled)
+        assert(!model.isSelecting && board.string(forType: .string) == "piece-a\npiece-b")
+        assert(poster.postedTags == [ImageBatchPaster.syntheticEventTag], "With Auto-paste on, finishing Shift-click text selection pastes")
+
+        // Same with Shift-click selecting multiple images and clicking Done (finishSelection).
+        let imageClips = model.entries.filter { $0.kind == "Image" }
+        assert(imageClips.count >= 2)
+        poster.postedTags.removeAll()
+        model.autoPaste = false
+        model.handleRowClick(imageClips[0], shiftHeld: true)
+        model.handleRowClick(imageClips[1], shiftHeld: true)
+        model.finishSelection()
+        assert(!model.isSelecting && paster.isArmed && poster.postedTags.isEmpty, "Auto-paste off arms images without pasting")
+
+        model.autoPaste = true
+        model.handleRowClick(imageClips[0], shiftHeld: true)
+        model.handleRowClick(imageClips[1], shiftHeld: true)
+        model.finishSelection()
+        let batchPasted = await waitUntil { !paster.isPasting && poster.postedTags.count == 2 }
+        assert(batchPasted, "Auto-paste on pastes all Shift-clicked images on Done")
+        model.selected = nil
         print("PASS: Auto-paste defaults off, persists, posts single Cmd+V, and triggers multi-image batch")
     }
 
@@ -425,7 +471,31 @@ private final class SpyPasteKeyPoster: PasteKeyPoster {
         assert(model.selection?.ids.count == 2)
         assert(PanelKeyHandler.handle(keyCode: PanelKeyCode.returnKey, modifiers: [], isEditingText: false, model: model) == .handled)
         assert(!model.isSelecting && board.string(forType: .string) == "third\nfirst" && selectedCount == 2)
-        print("PASS: keyboard nav handles i/k/j/l, arrows, q/e, s, Option+s, Option+d, /, Shift+Return, Return, and Esc")
+
+        // Shift-click multi-select with mouse only (no keyboard focus) finishes on both Return and numpad Enter.
+        model.panelClosed()
+        assert(model.focusedClipID == nil)
+        model.handleRowClick(model.entries[1], shiftHeld: true)
+        model.handleRowClick(model.entries[0], shiftHeld: true)
+        assert(model.isSelecting && model.selection?.ids == [model.entries[1].id, model.entries[0].id])
+        assert(PanelKeyHandler.handle(keyCode: PanelKeyCode.enter, modifiers: [.numericPad], isEditingText: false, model: model) == .handled)
+        assert(!model.isSelecting && board.string(forType: .string) == "first\nthird" && selectedCount == 3)
+
+        // Shift-click while Search is focused also finishes on Return or Enter.
+        assert(PanelKeyHandler.handle(keyCode: PanelKeyCode.slash, modifiers: [], isEditingText: false, model: model) == .focusSearch)
+        model.handleRowClick(model.entries[0], shiftHeld: true)
+        model.handleRowClick(model.entries[1], shiftHeld: true)
+        assert(PanelKeyHandler.handle(keyCode: PanelKeyCode.returnKey, modifiers: [], isEditingText: true, model: model) == .handled)
+        assert(!model.isSelecting && board.string(forType: .string) == "third\nfirst" && selectedCount == 4)
+
+        // Unpicking all items and pressing Return keeps Select mode open without copying.
+        model.handleRowClick(model.entries[0], shiftHeld: true)
+        model.handleRowClick(model.entries[0], shiftHeld: true)
+        assert(model.isSelecting && model.selection?.ids.isEmpty == true)
+        assert(PanelKeyHandler.handle(keyCode: PanelKeyCode.returnKey, modifiers: [], isEditingText: false, model: model) == .handled)
+        assert(model.isSelecting && selectedCount == 4)
+        model.cancelSelection()
+        print("PASS: keyboard nav handles i/k/j/l, arrows, q/e, s, Option+s, Option+d, /, Shift+Return, Shift-click + Return/Enter, and Esc")
     }
 
     @MainActor private static func testHiddenEyeLabelsAndCatImage(base: URL) throws {

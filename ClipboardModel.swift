@@ -653,6 +653,28 @@ struct ExpandedImagePreview: Equatable {
         }
     }
 
+    /// Enters Select mode if needed and toggles this clip's pick.
+    func togglePick(_ clip: Clip) {
+        guard !isConfirmingSavedRemoval, !isPickingCategoryForClip, !isLabelingHiddenClip, categoryDraft == nil, expandedImage == nil else {
+            return
+        }
+        if !isSelecting {
+            openMenu = nil
+            dismissImagePreviews()
+            selection = ClipSelection()
+        }
+        pick(clip)
+    }
+
+    /// Click on a clip entry: Shift-click or Select mode toggles picks; plain click copies it.
+    func handleRowClick(_ clip: Clip, shiftHeld: Bool) {
+        if isSelecting || shiftHeld {
+            togglePick(clip)
+        } else {
+            choose(clip)
+        }
+    }
+
     /// Done: text is joined with newlines into one paste; multiple images arm rapid sequential Cmd+V pasting.
     func finishSelection() {
         guard let store, let picks = selection, !picks.ids.isEmpty else { return }
@@ -828,12 +850,7 @@ struct ExpandedImagePreview: Equatable {
         }
         guard let clip = focusedClip ?? entries.first else { return }
         focusedClipID = clip.id
-        if !isSelecting {
-            openMenu = nil
-            dismissImagePreviews()
-            selection = ClipSelection()
-        }
-        pick(clip)
+        togglePick(clip)
     }
 
     func confirmFocusedOrSelection() {

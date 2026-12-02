@@ -38,6 +38,7 @@ final class WordCategorizer: ClipCategorizer {
     let screenTop = NSScreen.screens.first!.frame.maxY
     var selections = 0
     var quits = 0
+    private var keyMonitor: Any?
 
     init(output: URL, directory: URL, defaultsSuite: String) {
         self.output = output
@@ -63,6 +64,39 @@ final class WordCategorizer: ClipCategorizer {
             self?.panel.makeKey()
             self?.panel.makeFirstResponder(nil)
         }
+        // Mirror AppDelegate.handleKeyDown so Return/Enter and panel shortcuts are exercised end-to-end.
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            if NSApp.modalWindow != nil || self.panel.attachedSheet != nil {
+                return event
+            }
+            let isEditingText = self.panel.firstResponder is NSTextView
+            let outcome = PanelKeyHandler.handle(
+                keyCode: event.keyCode,
+                modifiers: event.modifierFlags,
+                isEditingText: isEditingText,
+                model: self.model
+            )
+            switch outcome {
+            case .passThrough, .closePanel:
+                return event
+            case .handled:
+                return nil
+            case .focusSearch:
+                self.panel.makeKey()
+                return nil
+            case .blurSearch:
+                self.panel.makeFirstResponder(nil)
+                return nil
+            }
+        }
+    }
+
+    func tearDown() {
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
     }
 
     func pump(_ seconds: TimeInterval = 0.12) {
@@ -81,15 +115,18 @@ final class WordCategorizer: ClipCategorizer {
         CGPoint(x: panel.frame.minX + x, y: screenTop - panel.frame.maxY + y)
     }
 
-    func click(_ x: CGFloat, _ y: CGFloat, count: Int = 1, settle: TimeInterval = 0.12) {
+    func click(_ x: CGFloat, _ y: CGFloat, count: Int = 1, flags: CGEventFlags = [], settle: TimeInterval = 0.12) {
         let point = screenPoint(x, y)
         CGWarpMouseCursorPosition(point)
         // A real pointer moves before it clicks; some views only update what is under it on a move.
-        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left)?.post(tap: .cghidEventTap)
+        let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left)
+        move?.flags = flags
+        move?.post(tap: .cghidEventTap)
         pump(0.02)
         for clickNumber in 1...count {
             for type in [CGEventType.leftMouseDown, .leftMouseUp] {
                 let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
+                event?.flags = flags
                 event?.setIntegerValueField(.mouseEventClickState, value: Int64(clickNumber))
                 event?.post(tap: .cghidEventTap)
             }
@@ -97,8 +134,8 @@ final class WordCategorizer: ClipCategorizer {
         pump(settle)
     }
 
-    func tap(_ point: CGPoint, count: Int = 1, settle: TimeInterval = 0.12) {
-        click(point.x, point.y, count: count, settle: settle)
+    func tap(_ point: CGPoint, count: Int = 1, flags: CGEventFlags = [], settle: TimeInterval = 0.12) {
+        click(point.x, point.y, count: count, flags: flags, settle: settle)
     }
 
     /// Press, move in small steps, release. Panel coordinates.
@@ -244,6 +281,7 @@ extension CGRect {
         let h = Harness(output: output, directory: directory, defaultsSuite: suite)
         let originalMouse = NSEvent.mouseLocation
         defer {
+            h.tearDown()
             h.panel.orderOut(nil)
             h.defaults.removePersistentDomain(forName: suite)
             h.board.releaseGlobally()
@@ -259,7 +297,7 @@ extension CGRect {
         for index in 5..<9 {
             assert(titleRow[index + 1].x > titleRow[index].x)
         }
-        // "./test-ui-inputs.sh palette" or "settings" runs only those clicks.
+        // "./test-ui-inputs.sh palette", "settings", or "select" runs only those clicks.
         let only = CommandLine.arguments.dropFirst(2).first
         if only == "palette" {
             try paletteTests(h, titleRow: titleRow)
@@ -268,6 +306,11 @@ extension CGRect {
         }
         if only == "settings" {
             try settingsTests(h, gear: titleRow[9])
+            h.model.shutdown()
+            return
+        }
+        if only == "select" {
+            try selectAndImagePreviewTests(h, selectIcon: titleRow[7])
             h.model.shutdown()
             return
         }
@@ -807,6 +850,101 @@ extension CGRect {
         h.tap(selectIcon)
         assert(!model.isSelecting)
         print("PASS: Select mode picks in order, refuses mixing, Done joins with newlines, Cancel and fast taps")
+
+        // Shift-clicking anywhere in an entry (body, thumbnail, chip, eye, delete, bookmark) starts Select mode.
+        let beforeShift = h.selections
+        let normalRows = h.controls().filter { $0.width > 400 }.sorted { $0.minY < $1.minY }
+        assert(normalRows.count == 4)
+        // 1. Shift-click body of text row 3, Shift-click row 1, then press Return to finish.
+        h.tap(normalRows[3].centre, flags: .maskShift)
+        assert(model.isSelecting && model.selection?.ids == [order[3]] && h.selections == beforeShift, "Shift-click on row body enters Select mode")
+        h.tap(normalRows[1].centre, flags: .maskShift)
+        assert(model.selection?.ids == [order[3], order[1]])
+        h.press(36)
+        assert(!model.isSelecting && h.selections == beforeShift + 1, "Return finishes Shift-click selection")
+        assert(h.board.string(forType: .string) == "\(titles[3])\n\(titles[1])")
+
+        // 2. Shift-click on an image thumbnail selects the image instead of expanding it, and Done finishes it.
+        let imgThumb = h.controls().first { abs($0.width - 42) < 1 && abs($0.height - 42) < 1 }!
+        h.tap(imgThumb.centre, flags: .maskShift)
+        assert(model.isSelecting && model.expandedImage == nil && model.hoveredImage == nil, "Shift-click on thumbnail selects instead of expanding")
+        assert(model.selection?.ids == [order[0]])
+        let doneButton = h.bottomLine()[1]
+        h.tap(doneButton)
+        assert(!model.isSelecting && h.selections == beforeShift + 2, "Done finishes Shift-click image selection")
+
+        // 3. Shift-click on a category chip selects the entry instead of opening the category picker.
+        let textRowRect = h.controls().filter { $0.width > 400 }.sorted { $0.minY < $1.minY }[1]
+        let chipRect = h.controls().first { $0.minY > textRowRect.minY && $0.maxY < textRowRect.maxY && $0.minX < 120 && $0.height < 24 }!
+        h.tap(chipRect.centre, flags: .maskShift)
+        assert(model.isSelecting && !model.isPickingCategoryForClip && model.selection?.ids == [order[1]], "Shift-click on category chip selects row")
+        model.cancelSelection()
+        h.pump()
+
+        // 4. Shift-click on Eye, Delete, and Bookmark icons selects the entry instead of hiding, deleting, or saving.
+        let rowActionButtons = h.controls().filter { $0.width == 22 && $0.height == 32 && $0.minY > textRowRect.minY && $0.maxY < textRowRect.maxY }.sorted { $0.minX < $1.minX }
+        assert(rowActionButtons.count == 3, "Expected eye, delete, and bookmark on row: \(rowActionButtons.count)")
+        let countBefore = model.entries.count
+        let savedBefore = model.entries[1].isSaved
+
+        // Eye icon
+        h.tap(rowActionButtons[0].centre, flags: .maskShift)
+        assert(model.isSelecting && !model.isLabelingHiddenClip && model.selection?.ids == [order[1]], "Shift-click on eye button selects row")
+        model.cancelSelection()
+        h.pump()
+
+        // Delete icon
+        h.tap(rowActionButtons[1].centre, flags: .maskShift)
+        assert(model.isSelecting && model.entries.count == countBefore && model.selection?.ids == [order[1]], "Shift-click on delete button selects row")
+        model.cancelSelection()
+        h.pump()
+
+        // Bookmark icon -> also add a second clip and finish with numpad Enter (76).
+        h.tap(rowActionButtons[2].centre, flags: .maskShift)
+        assert(model.isSelecting && model.entries[1].isSaved == savedBefore && model.selection?.ids == [order[1]], "Shift-click on bookmark button selects row")
+        h.tap(h.rowCentres()[2], flags: .maskShift)
+        assert(model.selection?.ids == [order[1], order[2]])
+        h.press(76, flags: .maskNumericPad)
+        assert(!model.isSelecting && h.selections == beforeShift + 3, "Numpad Enter finishes Shift-click selection")
+        assert(h.board.string(forType: .string) == "\(titles[1])\n\(titles[2])")
+
+        // 5. Shift-clicking after focusing SearchField still finishes cleanly on Return.
+        let search = searchField(h)
+        h.click(search.minX + 20, search.midY)
+        assert(model.isSearchFocused)
+        h.tap(h.rowCentres()[2], flags: .maskShift)
+        h.tap(h.rowCentres()[3], flags: .maskShift)
+        h.press(36)
+        assert(!model.isSelecting && h.selections == beforeShift + 4, "Return finishes Shift-click selection even when Search was focused")
+        assert(h.board.string(forType: .string) == "\(titles[2])\n\(titles[3])")
+
+        // 6. Shift-clicking after focusing AccentPicker HexField clears HexField focus so Return finishes Select mode.
+        model.isPickingAccent = true
+        h.pump(0.2)
+        let hexField = h.textFields().first { abs($0.rect.width - HexField.width) < 30 }!.rect
+        h.click(hexField.midX, hexField.midY)
+        assert(h.panel.firstResponder is NSTextView && !model.isSearchFocused, "HexField should hold text focus")
+        let searchBelowPicker = h.textFields().first { $0.rect.width > 120 }!.rect
+        let visibleClipRows = h.controls().filter { $0.width > 400 && $0.minY > searchBelowPicker.maxY }.sorted { $0.minY < $1.minY }.map(\.centre)
+        assert(visibleClipRows.count >= 2, "Need image plus text row visible below AccentPicker: \(visibleClipRows.count)")
+        h.tap(visibleClipRows[1], flags: .maskShift)
+        assert(model.isSelecting && model.selection?.ids == [order[1]])
+        assert(!(h.panel.firstResponder is NSTextView), "Shift-clicking a row clears non-search text focus")
+        h.press(36)
+        assert(!model.isSelecting && h.selections == beforeShift + 5, "Return finishes Shift-click selection even after HexField was focused")
+        assert(h.board.string(forType: .string) == titles[1])
+        model.isPickingAccent = false
+        h.pump()
+
+        // 7. Shift-clicking twice unpicks to 0; Return does nothing while empty; Escape exits Select mode.
+        h.tap(h.rowCentres()[1], flags: .maskShift)
+        h.tap(h.rowCentres()[1], flags: .maskShift)
+        assert(model.isSelecting && model.selection?.ids.isEmpty == true)
+        h.press(36)
+        assert(model.isSelecting && h.selections == beforeShift + 5)
+        h.press(53)
+        assert(!model.isSelecting)
+        print("PASS: Shift-clicking anywhere in an entry selects it and finishes via Done, Return, or Enter")
     }
 
     @MainActor static func paletteTests(_ h: Harness, titleRow: [CGPoint]) throws {

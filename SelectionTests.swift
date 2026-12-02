@@ -131,6 +131,65 @@ import AppKit
         model.cancelSelection()
         print("PASS: empty Done, Clear History, Cancel and the select icon all behave")
 
+        // Shift-click enters Select mode on any entry, clears menus/previews, and toggles picks cleanly.
+        assert(ClipRow.isShiftClick(event: nil, fallbackFlags: .shift))
+        assert(ClipRow.isShiftClick(event: nil, fallbackFlags: [.shift, .capsLock]))
+        assert(!ClipRow.isShiftClick(event: nil, fallbackFlags: []))
+        assert(!ClipRow.isShiftClick(event: nil, fallbackFlags: [.shift, .command]))
+        assert(!ClipRow.isShiftClick(event: nil, fallbackFlags: [.shift, .option]))
+        assert(!ClipRow.isShiftClick(event: nil, fallbackFlags: [.shift, .control]))
+
+        copy("shift-one")
+        copy("shift-two")
+        copy("shift-three")
+        let beforeShiftSelections = selections
+        model.openMenu = .settings
+        model.handleRowClick(clip("shift-three"), shiftHeld: true)
+        assert(model.isSelecting && model.openMenu == nil, "Shift-click starts Select mode and closes open menus")
+        assert(model.selection?.ids == [clip("shift-three").id] && selections == beforeShiftSelections)
+        model.handleRowClick(clip("shift-one"), shiftHeld: true)
+        assert(model.selection?.ids == [clip("shift-three").id, clip("shift-one").id])
+        // Clicking without Shift while already in Select mode still toggles picks.
+        model.handleRowClick(clip("shift-two"), shiftHeld: false)
+        assert(model.selection?.ids == [clip("shift-three").id, clip("shift-one").id, clip("shift-two").id])
+        model.handleRowClick(clip("shift-one"), shiftHeld: true)
+        assert(model.selection?.ids == [clip("shift-three").id, clip("shift-two").id])
+        // Plain Return (confirmFocusedOrSelection) finishes Shift-click selection even with no keyboard focus.
+        assert(model.focusedClipID == nil)
+        model.confirmFocusedOrSelection()
+        assert(!model.isSelecting && selections == beforeShiftSelections + 1)
+        assert(board.string(forType: .string) == "shift-three\nshift-two")
+
+        // Plain click without Shift when not selecting copies immediately without entering Select mode.
+        model.handleRowClick(clip("shift-one"), shiftHeld: false)
+        assert(!model.isSelecting && selections == beforeShiftSelections + 2)
+        assert(board.string(forType: .string) == "shift-one")
+
+        // Shift-click on an image clears hover preview and picks the image instead of expanding it.
+        copyImage(0.4)
+        let img = model.entries.first { $0.kind == "Image" }!
+        model.updateHoveredImage(clipID: img.id, cursor: CGPoint(x: 30, y: 120))
+        assert(model.hoveredImage?.clipID == img.id)
+        model.handleRowClick(img, shiftHeld: true)
+        assert(model.isSelecting && model.hoveredImage == nil && model.expandedImage == nil)
+        assert(model.selection?.ids == [img.id])
+        model.cancelSelection()
+
+        // Modals and expanded image block Shift-click from starting Select mode behind them.
+        model.openCategoryPicker(for: clip("shift-one"))
+        model.handleRowClick(clip("shift-two"), shiftHeld: true)
+        assert(!model.isSelecting, "Category picker blocks Shift-click")
+        model.closeCategoryPicker()
+        model.toggleHidden(clip("shift-one"))
+        model.handleRowClick(clip("shift-two"), shiftHeld: true)
+        assert(!model.isSelecting, "Hide label modal blocks Shift-click")
+        model.closeHideLabelModal()
+        model.expandImage(clipID: img.id, sourceRect: CGRect(x: 10, y: 10, width: 42, height: 42))
+        model.handleRowClick(clip("shift-two"), shiftHeld: true)
+        assert(!model.isSelecting, "Expanded image blocks Shift-click")
+        model.collapseExpandedImage(animated: false)
+        print("PASS: Shift-click starts Select mode, toggles picks, respects modals, and finishes via Return or Done")
+
         model.shutdown()
         let relaunched = ClipboardModel(store: ClipboardStore(board: board, file: directory.appendingPathComponent("b.plist")), categorizer: nil, defaults: defaults)
         assert(!relaunched.reordersHistory)

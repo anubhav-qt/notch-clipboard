@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// One clip as a flat card: preview, text, details and a bookmark.
@@ -64,11 +65,11 @@ struct ClipRow: View {
                         .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                         .allowsHitTesting(false)
                 } else {
-                    ImagePreview(clip: clip, image: thumbnail, model: model)
+                    ImagePreview(clip: clip, image: thumbnail, model: model, onShiftClick: shiftPicked)
                         .allowsHitTesting(!model.isSelecting)
                 }
             }
-            ClipText(clip: clip, model: model)
+            ClipText(clip: clip, model: model, onShiftClick: shiftPicked)
                 .spatialPart(
                     progress: ownRowProgress,
                     offsetX: 48,
@@ -103,9 +104,27 @@ struct ClipRow: View {
                     .allowsHitTesting(false)
             } else {
                 HStack(spacing: 1) {
-                    EyeButton(isHidden: clip.isHidden) { model.toggleHidden(clip) }
-                    DeleteButton { model.delete(clip) }
-                    BookmarkButton(isSaved: clip.isSaved) { model.toggleSaved(clip) }
+                    EyeButton(isHidden: clip.isHidden) {
+                        if Self.isShiftClick() {
+                            shiftPicked()
+                        } else {
+                            model.toggleHidden(clip)
+                        }
+                    }
+                    DeleteButton {
+                        if Self.isShiftClick() {
+                            shiftPicked()
+                        } else {
+                            model.delete(clip)
+                        }
+                    }
+                    BookmarkButton(isSaved: clip.isSaved) {
+                        if Self.isShiftClick() {
+                            shiftPicked()
+                        } else {
+                            model.toggleSaved(clip)
+                        }
+                    }
                 }
                 .padding(.trailing, 8)
                 .spatialPart(
@@ -126,11 +145,31 @@ struct ClipRow: View {
         })
     }
 
+    static func isShiftClick(
+        event: NSEvent? = NSApp.currentEvent,
+        fallbackFlags: NSEvent.ModifierFlags = NSEvent.modifierFlags
+    ) -> Bool {
+        let flags = event?.modifierFlags ?? fallbackFlags
+        let relevant: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
+        return flags.intersection(relevant) == .shift
+    }
+
     private func tapped() {
-        if model.isSelecting {
-            model.pick(clip)
-        } else {
-            model.choose(clip)
+        let shiftHeld = Self.isShiftClick()
+        if model.isSelecting || shiftHeld {
+            clearNonSearchTextFocus()
+        }
+        model.handleRowClick(clip, shiftHeld: shiftHeld)
+    }
+
+    private func shiftPicked() {
+        clearNonSearchTextFocus()
+        model.handleRowClick(clip, shiftHeld: true)
+    }
+
+    private func clearNonSearchTextFocus() {
+        if !model.isSearchFocused, let window = NSApp.keyWindow, window.firstResponder is NSTextView {
+            window.makeFirstResponder(nil)
         }
     }
 }
@@ -172,6 +211,7 @@ private struct ImagePreview: View {
     let clip: Clip
     let image: NSImage
     @ObservedObject var model: ClipboardModel
+    let onShiftClick: () -> Void
     @State private var frameBox = ThumbnailFrameBox()
 
     private var isExpanding: Bool {
@@ -180,7 +220,11 @@ private struct ImagePreview: View {
 
     var body: some View {
         Button {
-            model.expandImage(clipID: clip.id, sourceRect: frameBox.rect)
+            if ClipRow.isShiftClick() {
+                onShiftClick()
+            } else {
+                model.expandImage(clipID: clip.id, sourceRect: frameBox.rect)
+            }
         } label: {
             Image(nsImage: image)
                 .resizable()
@@ -219,6 +263,7 @@ private struct ImagePreview: View {
 private struct ClipText: View {
     let clip: Clip
     @ObservedObject var model: ClipboardModel
+    let onShiftClick: () -> Void
     @Environment(\.accent) private var accent
 
     var body: some View {
@@ -233,7 +278,11 @@ private struct ClipText: View {
             HStack(spacing: 5) {
                 if let category = clip.categoryName {
                     Chip(text: category, help: "Category: \(category)", color: accent) {
-                        model.openCategoryPicker(for: clip)
+                        if ClipRow.isShiftClick() {
+                            onShiftClick()
+                        } else {
+                            model.openCategoryPicker(for: clip)
+                        }
                     }
                     .allowsHitTesting(!model.isSelecting)
                 }
